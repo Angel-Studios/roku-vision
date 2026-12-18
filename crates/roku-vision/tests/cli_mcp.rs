@@ -9,7 +9,7 @@ use std::process::{Command as StdCommand, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{TestEnv, json as parse_json, run};
+use common::{TestEnv, json as parse_json, roku_vision_bin, run};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
 };
@@ -47,7 +47,7 @@ struct McpProc {
 
 impl McpProc {
     async fn spawn(env: &TestEnv, with_token: bool) -> Self {
-        let mut cmd = TokioCommand::new(assert_cmd::cargo::cargo_bin!("roku-vision"));
+        let mut cmd = TokioCommand::new(roku_vision_bin());
         cmd.current_dir(&env.work)
             .env("ROKU_VISION_CONFIG_DIR", &env.config)
             .env("ROKU_VISION_STATE_DIR", &env.state)

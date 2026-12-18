@@ -74,9 +74,15 @@ The five gates of [docs/architecture.md](docs/architecture.md) section 5 are:
 5. `cargo deny check` and `cargo machete`
 
 [scripts/gates.sh](scripts/gates.sh) runs all five gates. `scripts/gates.sh --fast` runs
-gates 1 to 3. Each change passes the full gates before it merges. CI runs the gates on
-Linux, macOS, and Windows in `.github/workflows/ci.yml`. The Linux gates need the FFmpeg
-libraries (`libavcodec` version 60 to 62).
+gates 1 to 3. Each change passes the full gates before it merges. The Linux gates need the
+FFmpeg libraries (`libavcodec` version 60 to 62).
+
+In `.github/workflows/ci.yml`, Linux runs all five gates, and macOS runs gates 1 to 3
+([docs/adr/0004-windows-tests-cross-build.md](docs/adr/0004-windows-tests-cross-build.md)).
+A second Linux job cross-compiles the Windows tests into a nextest archive and runs
+Windows `clippy`. A Windows job runs that archive with `cargo-nextest` and no Rust build.
+In tests, use the run-time helpers of `rv-testkit` in place of direct
+`env!("CARGO_MANIFEST_DIR")`, `env!("CARGO_BIN_EXE_<name>")`, or `env!("CARGO")` paths.
 
 ## Build rule
 

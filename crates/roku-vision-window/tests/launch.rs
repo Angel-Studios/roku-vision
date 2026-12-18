@@ -40,10 +40,23 @@ impl Drop for TempDir {
     }
 }
 
+/// Return the path of the `roku-vision-window` binary for the current test run.
+fn launcher_bin() -> PathBuf {
+    for var in [
+        "NEXTEST_BIN_EXE_roku-vision-window",
+        "CARGO_BIN_EXE_roku-vision-window",
+    ] {
+        if let Some(value) = env::var_os(var) {
+            return PathBuf::from(value);
+        }
+    }
+    PathBuf::from(env!("CARGO_BIN_EXE_roku-vision-window"))
+}
+
 /// Copy the built launcher into the given folder.
 fn copy_launcher(dir: &Path) -> PathBuf {
     let dest = dir.join("roku-vision-window");
-    fs::copy(env!("CARGO_BIN_EXE_roku-vision-window"), &dest).expect("copy the launcher");
+    fs::copy(launcher_bin(), &dest).expect("copy the launcher");
     dest
 }
 

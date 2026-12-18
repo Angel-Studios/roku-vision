@@ -367,6 +367,18 @@ The gates are in `scripts/gates.sh`, with a `--fast` form for the inner loop:
 4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 5. `cargo deny check` and `cargo machete`
 
+In CI (`.github/workflows/ci.yml`), four jobs run these gates (see
+[ADR 0004](adr/0004-windows-tests-cross-build.md)). `Gates (Linux)` runs all five gates
+on Linux. `Build the Windows tests (Linux)` cross-compiles the `x86_64-pc-windows-msvc`
+test binaries with `cargo-xwin`, packs a nextest archive, and runs Windows `clippy`.
+`Test (Windows)` runs that archive on Windows with `cargo-nextest` and needs no Rust
+toolchain. `Gates 1 to 3 (macOS)` runs format, lint, and test on macOS.
+
+A test binary from an archive runs on a host where the build folder does not exist. Do not
+read a path from `env!("CARGO_MANIFEST_DIR")`, `env!("CARGO_BIN_EXE_<name>")`, or
+`env!("CARGO")` directly in a test. Use the run-time helpers of `rv-testkit`:
+`workspace_root()`, the fixture functions, `bin_path()`, and `redact_example()`.
+
 CAUTION: Run each long build or test under `nice` and `timeout`, with at most 16 jobs on
 a shared build host.
 
@@ -432,6 +444,8 @@ The owner made these decisions on 2026-12-18:
   `ttf-parser` advisory entry in `deny.toml`.
 - The macOS bundle identifier is `com.angel.roku-vision`. The first version is 0.1.0.
 - The Keychain check of risk R10 is not necessary, because the app works on the Mac.
+- The Microsoft license terms of the CRT and Windows SDK packages, which `cargo-xwin`
+  downloads for the Windows test build of [ADR 0004](adr/0004-windows-tests-cross-build.md).
 
 ## 9. Later items
 
