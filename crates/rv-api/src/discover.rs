@@ -9,9 +9,9 @@ use crate::instance::{InstanceDir, InstanceFile};
 
 /// The health check timeout used during host discovery.
 ///
-/// On Windows, a connect to a closed port on the local computer reports the refusal only
-/// after about 2 s. The limit must be longer, or a stale instance file looks like a busy
-/// host and stays on disk.
+/// The limit is longer than the connect limit of the client (2 s). Thus a host that does
+/// not listen gives `unavailable` (a stale file), and only a host that accepts the connect
+/// but does not answer gives `time_limit` (a busy host).
 pub const HEALTH_LIMIT: Duration = Duration::from_secs(5);
 
 /// A verified live session host and its typed client.
