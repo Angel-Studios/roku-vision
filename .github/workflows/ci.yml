@@ -18,6 +18,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Full debug info in the test binaries fills the disk of the Linux runner and the memory
+  # of the Windows runner. Line tables keep the file and line in a panic backtrace.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   gates:
@@ -40,6 +43,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The hosted Linux runner has about 14 GB of free disk. Remove large tools that the
+      # gates do not use, so the test binaries have space.
+      - name: Free disk space on Linux
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       # The Linux decode tests need libavcodec version 60 to 62 (docs/architecture.md section 5),
       # and they fail with no library. `cpal` links ALSA on Linux.
