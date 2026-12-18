@@ -1,4 +1,5 @@
-//! The build script adds the icon resource to the Windows programs.
+//! The build script adds the icon resource to the Windows programs, and sets the stack size
+//! of their main thread.
 #![forbid(unsafe_code)]
 
 use std::env;
@@ -30,4 +31,18 @@ fn main() {
         );
         println!("cargo:rustc-link-arg-bins={}", res_path.display());
     }
+
+    // The main thread of a Windows program has 1 MiB of stack by default. The session
+    // futures need more in a debug build, and the program stopped with
+    // STATUS_STACK_OVERFLOW. Use 8 MiB, the same as on Linux and macOS.
+    if target_os == "windows" {
+        if target_env == "msvc" {
+            println!("cargo:rustc-link-arg-bins=/STACK:{MAIN_STACK_BYTES}");
+        } else {
+            println!("cargo:rustc-link-arg-bins=-Wl,--stack,{MAIN_STACK_BYTES}");
+        }
+    }
 }
+
+/// The stack size of the main thread of the Windows programs (8 MiB).
+const MAIN_STACK_BYTES: u32 = 8 * 1024 * 1024;

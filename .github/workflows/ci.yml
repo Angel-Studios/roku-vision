@@ -21,6 +21,8 @@ env:
   # Full debug info in the test binaries fills the disk of the Linux runner and the memory
   # of the Windows runner. Line tables keep the file and line in a panic backtrace.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The `ci` profile of `.config/nextest.toml` runs each test and tries a failed test again.
+  NEXTEST_PROFILE: ci
 
 jobs:
   gates:
