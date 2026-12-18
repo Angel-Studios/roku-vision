@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use rv_engine::frame::{RgbaImage, encode_png};
+use rv_engine::frame::{Rect as FrameRect, RgbaImage, encode_png};
 use rv_engine::{
     Account, AccountOptions, AudioSlot, CancellationToken, DeviceView, FirstActions, OpenMode,
-    Secret, Session, SessionOptions, SessionView, SideloadResult, SideloadView, StartOptions,
-    StateName, TokenStore,
+    Secret, Session, SessionOptions, SessionState, SessionView, SideloadResult, SideloadView,
+    StartOptions, StateName, TokenStore,
 };
 
 use crate::audio::{AudioControl, AudioOutput, OutputState, sound_row};
@@ -21,7 +21,9 @@ use crate::controller::{
 };
 use crate::icons::{self, Icon};
 use crate::keymap::{InputTranslator, KeyMap};
-use crate::layout::{PanelSide, STATUS_HEIGHT, fit_aspect, inspector_width, is_compact_width};
+use crate::layout::{
+    PanelSide, STATUS_HEIGHT, active_area_uv, fit_aspect, inspector_width, is_compact_width,
+};
 use crate::panel::{ButtonTracker, PanelAction, RemoteButton};
 use crate::screens::{
     RowAction, Screen, StartChoices, StartForm, TOKEN_STEPS, approval_question, device_rows,
@@ -33,7 +35,8 @@ use crate::stats::{
     AdapterView, AudioStatsView, BufferStatsView, WindowStats, WindowStatsView, stats_line,
 };
 use crate::status::{
-    DeviceFacts, HELP_TEXT, close_text, runtime_warning, status_line, video_area_text, video_label,
+    DeviceFacts, HELP_TEXT, close_text, format_clock, format_cost, runtime_warning, state_label,
+    status_line, video_area_text, video_label, video_shows_spinner,
 };
 use crate::theme;
 use crate::video::VideoTexture;
@@ -149,6 +152,7 @@ pub(crate) struct RvApp {
     last_audio_muted: Option<bool>,
     last_title: String,
     video: VideoTexture,
+    video_active_area: Option<FrameRect>,
     has_frame: bool,
     session: Option<Session>,
     facts: Option<DeviceFacts>,
@@ -239,6 +243,7 @@ impl RvApp {
             last_audio_muted: None,
             last_title: String::from(BASE_TITLE),
             video: VideoTexture::default(),
+            video_active_area: None,
             has_frame: false,
             session: None,
             facts: None,
@@ -443,6 +448,7 @@ impl RvApp {
     fn begin_open(&mut self, options: SessionOptions) {
         self.stop_feeder();
         self.has_frame = false;
+        self.video_active_area = None;
         self.close_summary = None;
         self.dismissed_warning = None;
         self.screen = Screen::Viewer;
@@ -478,6 +484,7 @@ impl RvApp {
         self.frame_sink = Some(sink);
         self.feeder_cancel = Some(feeder_cancel);
         self.has_frame = false;
+        self.video_active_area = None;
         self.first_frame_logged = false;
         self.last_stats_log = None;
         self.last_state_name = None;
@@ -630,6 +637,7 @@ impl RvApp {
             return;
         };
         let upload = self.video.upload(render_state, &pending.rgba);
+        self.video_active_area = Some(pending.active_area);
         self.stats.frame_presented(now, pending.convert, upload);
         self.frames_presented += 1;
         let was_empty = !self.has_frame;
@@ -911,38 +919,11 @@ impl RvApp {
         now: Instant,
     ) -> Option<RemoteButton> {
         let viewport_width = ui.max_rect().width();
+        let compact = is_compact_width(viewport_width);
         let is_end = view.is_some_and(|item| item.state.is_end());
-        let mut go_devices = false;
+        let go_devices = self.draw_viewer_status_bar(ui, view, viewport_width, is_end);
         let mut pointer_button: Option<RemoteButton> = None;
         let mut panel_action: Option<PanelAction> = None;
-
-        egui::Panel::bottom("rv-status-bar")
-            .resizable(false)
-            .exact_size(STATUS_HEIGHT)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let text = view.map_or_else(
-                        || String::from("The session opens."),
-                        |item| status_line(item, self.facts.as_ref()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can_leave = is_end || view.is_none();
-                        if ui
-                            .add_enabled(can_leave, egui::Button::new("Devices"))
-                            .clicked()
-                        {
-                            go_devices = true;
-                        }
-                        let remote_label = format!("Remote: {}", self.panel_side.as_str());
-                        if ui.button(remote_label).clicked() {
-                            self.panel_side = self.panel_side.next();
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(text).truncate());
-                        });
-                    });
-                });
-            });
 
         if self.panel_side != PanelSide::Hidden {
             let (btn, act) = self.draw_viewer_inspector(ui, view, viewport_width, is_end);
@@ -957,59 +938,6 @@ impl RvApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.video_backdrop))
             .show(ui, |ui| {
-                if let Some(view) = view
-                    && let Some(warning) = runtime_warning(view)
-                {
-                    if self
-                        .dismissed_warning
-                        .as_deref()
-                        .is_some_and(|old| old != warning.as_str())
-                    {
-                        self.dismissed_warning = None;
-                    }
-                    if self.dismissed_warning.is_none() {
-                        egui::Frame::NONE
-                            .fill(palette.hud_warning_bg)
-                            .inner_margin(egui::Margin::symmetric(8, 4))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.button("Hide").clicked() {
-                                                self.dismissed_warning = Some(warning.clone());
-                                            }
-                                            ui.with_layout(
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                |ui| {
-                                                    ui.colored_label(
-                                                        palette.hud_warning_fg,
-                                                        &warning,
-                                                    );
-                                                },
-                                            );
-                                        },
-                                    );
-                                });
-                            });
-                    }
-                }
-
-                if let Some(message) = &self.message {
-                    let (fill, text_color) = if message.is_error {
-                        (palette.danger_bg, palette.danger_fg)
-                    } else {
-                        (palette.card_bg, palette.text_primary)
-                    };
-                    egui::Frame::NONE
-                        .fill(fill)
-                        .inner_margin(egui::Margin::symmetric(8, 4))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.colored_label(text_color, &message.text);
-                        });
-                }
-
                 let rect = ui.available_rect_before_wrap();
                 let _ = ui.allocate_rect(rect, egui::Sense::hover());
 
@@ -1020,36 +948,66 @@ impl RvApp {
                         } else {
                             None
                         };
-                        draw_centered_message(
+                        draw_video_placeholder_card(
                             ui,
                             rect,
+                            compact,
+                            video_shows_spinner(view, self.has_frame),
                             &area_text.title,
                             &area_text.detail,
                             extra,
                             Some(HELP_TEXT),
                         );
                     } else if let Some(texture_id) = self.video.id() {
-                        let [width, height] = self.video.size();
-                        let target = fit_aspect(rect, width, height);
-                        egui::Image::new((texture_id, target.size())).paint_at(ui, target);
+                        let frame_size = self.video.size();
+                        let (uv, [display_w, display_h]) = match self.video_active_area {
+                            Some(active) => active_area_uv(frame_size, active),
+                            None => (
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                frame_size,
+                            ),
+                        };
+                        let stage_pad = if compact {
+                            theme::SPACE_2
+                        } else {
+                            theme::SPACE_3
+                        };
+                        let shrunk = rect.shrink(stage_pad);
+                        let stage = if shrunk.is_positive() { shrunk } else { rect };
+                        let target = fit_aspect(stage, display_w, display_h);
+                        egui::Image::new((texture_id, target.size()))
+                            .uv(uv)
+                            .paint_at(ui, target);
+                        ui.painter().rect_stroke(
+                            target,
+                            egui::CornerRadius::ZERO,
+                            egui::Stroke::new(1.0, palette.video_bezel),
+                            egui::StrokeKind::Outside,
+                        );
                     }
                 } else {
-                    draw_centered_message(ui, rect, "The session opens.", "", None, None);
+                    draw_video_placeholder_card(
+                        ui,
+                        rect,
+                        compact,
+                        true,
+                        "The session opens.",
+                        "",
+                        None,
+                        None,
+                    );
                 }
+
+                // Overlay HUD banners draw above the viewport with no layout shift.
+                self.draw_viewer_hud_overlays(ui, rect, compact, view);
 
                 if view.is_some() && !is_end {
                     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
                     if hovering {
-                        ui.painter()
-                            .rect_filled(rect, 0.0, palette.drop_overlay_scrim);
-                        draw_centered_message(
-                            ui,
-                            rect,
-                            "Drop the .zip file to install it",
-                            "",
-                            None,
-                            None,
-                        );
+                        draw_drop_overlay(ui, rect, compact);
                     }
                     let (has_drop, zip_path) = ctx.input(|i| {
                         let has_drop = !i.raw.dropped_files.is_empty();
@@ -1069,6 +1027,7 @@ impl RvApp {
         if go_devices {
             self.stop_feeder();
             self.has_frame = false;
+            self.video_active_area = None;
             self.devices_loaded = false;
             self.screen = Screen::Devices;
         }
@@ -1108,6 +1067,56 @@ impl RvApp {
         }
 
         pointer_button
+    }
+
+    fn draw_viewer_status_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: Option<&SessionView>,
+        viewport_width: f32,
+        is_end: bool,
+    ) -> bool {
+        let output = draw_viewer_status_bar_panel(
+            ui,
+            &mut self.panel_side,
+            view,
+            self.facts.as_ref(),
+            viewport_width,
+            is_end,
+        );
+        output.go_devices
+    }
+
+    fn draw_viewer_hud_overlays(
+        &mut self,
+        ui: &mut egui::Ui,
+        viewport_rect: egui::Rect,
+        compact: bool,
+        view: Option<&SessionView>,
+    ) {
+        let warning_text = view.and_then(runtime_warning);
+        if let Some(warning) = warning_text.as_deref()
+            && self
+                .dismissed_warning
+                .as_deref()
+                .is_some_and(|old| old != warning)
+        {
+            self.dismissed_warning = None;
+        }
+        let show_warning = warning_text
+            .as_deref()
+            .filter(|_| self.dismissed_warning.is_none());
+        let toast = self
+            .message
+            .as_ref()
+            .map(|msg| (msg.text.as_str(), msg.is_error));
+
+        let output = draw_viewer_hud_overlays_in(ui, viewport_rect, compact, show_warning, toast);
+        if output.dismiss_warning
+            && let Some(warning) = show_warning
+        {
+            self.dismissed_warning = Some(warning.to_owned());
+        }
     }
 
     fn draw_viewer_inspector(
@@ -1575,36 +1584,860 @@ impl eframe::App for RvApp {
     }
 }
 
-fn draw_centered_message(
+fn session_state_tone(state: &SessionState) -> theme::StatusTone {
+    match state {
+        SessionState::Ready => theme::StatusTone::Success,
+        SessionState::Starting | SessionState::Booting | SessionState::Stopping => {
+            theme::StatusTone::Warning
+        }
+        SessionState::Failed { .. } => theme::StatusTone::Danger,
+        SessionState::Stopped { .. } | SessionState::Closed => theme::StatusTone::Neutral,
+    }
+}
+
+struct StatusBarOutput {
+    go_devices: bool,
+    #[cfg(test)]
+    clock_rect: egui::Rect,
+    #[cfg(test)]
+    cost_rect: egui::Rect,
+    #[cfg(test)]
+    left_max_x: f32,
+    #[cfg(test)]
+    devices_rect: egui::Rect,
+}
+
+fn draw_viewer_status_bar_panel(
+    ui: &mut egui::Ui,
+    panel_side: &mut PanelSide,
+    view: Option<&SessionView>,
+    facts: Option<&DeviceFacts>,
+    viewport_width: f32,
+    is_end: bool,
+) -> StatusBarOutput {
+    let mut go_devices = false;
+    #[cfg(test)]
+    let mut clock_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut cost_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut left_max_x = 0.0_f32;
+    #[cfg(test)]
+    let mut devices_rect = egui::Rect::NOTHING;
+
+    let compact = is_compact_width(viewport_width);
+    let pad_x = if compact {
+        theme::SPACE_2
+    } else {
+        theme::SPACE_3
+    };
+    let item_gap = if compact { 6.0 } else { theme::SPACE_2 };
+    let palette = theme::palette_for(ui.ctx());
+    let can_leave = is_end || view.is_none();
+
+    egui::Panel::bottom("rv-status-bar")
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(STATUS_HEIGHT)
+        .frame(egui::Frame::NONE.fill(palette.panel_bg))
+        .show(ui, |ui| {
+            let panel_rect = ui.max_rect();
+            let top_y = ui.painter().round_to_pixel_center(panel_rect.min.y + 0.5);
+            ui.painter().hline(
+                panel_rect.x_range(),
+                top_y,
+                egui::Stroke::new(1.0, palette.hairline),
+            );
+
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(pad_x as i8, 0))
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = item_gap;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = item_gap;
+
+                            ui.add_enabled_ui(can_leave, |ui| {
+                                let devices_btn = theme::secondary_button_sized(
+                                    ui,
+                                    "Devices",
+                                    egui::vec2(0.0, theme::COMPACT_CONTROL_HEIGHT),
+                                )
+                                .on_disabled_hover_text(
+                                    "Stop the device first to go back to Devices.",
+                                );
+                                #[cfg(test)]
+                                {
+                                    devices_rect = devices_btn.rect;
+                                }
+                                if devices_btn.clicked() {
+                                    go_devices = true;
+                                }
+                            });
+
+                            let remote_label = format!("Remote: {}", panel_side.as_str());
+                            if theme::secondary_button_sized(
+                                ui,
+                                &remote_label,
+                                egui::vec2(0.0, theme::COMPACT_CONTROL_HEIGHT),
+                            )
+                            .clicked()
+                            {
+                                *panel_side = panel_side.next();
+                            }
+
+                            theme::theme_toggle_icon_button(ui);
+
+                            if let Some(view) = view {
+                                let clock_text = match (
+                                    view.runtime_secs,
+                                    view.max_runtime_secs
+                                        .and_then(|secs| u64::try_from(secs).ok()),
+                                ) {
+                                    (Some(runtime), Some(max_runtime)) => Some(format!(
+                                        "{} / {}",
+                                        format_clock(runtime),
+                                        format_clock(max_runtime)
+                                    )),
+                                    _ => None,
+                                };
+                                let cost_text = view.cost_usd.map(format_cost);
+
+                                if clock_text.is_some() || cost_text.is_some() {
+                                    theme::vertical_hairline(ui, 18.0);
+                                }
+                                if let Some(cost) = cost_text {
+                                    let _cost_resp = theme::mono_status_pill(
+                                        ui,
+                                        theme::StatusTone::Accent,
+                                        &cost,
+                                        false,
+                                    );
+                                    #[cfg(test)]
+                                    {
+                                        cost_rect = _cost_resp.rect;
+                                    }
+                                }
+                                if let Some(clock) = clock_text {
+                                    let _clock_resp = ui.label(
+                                        egui::RichText::new(clock)
+                                            .font(egui::FontId::new(
+                                                theme::FONT_SIZE_MONOSPACE,
+                                                egui::FontFamily::Monospace,
+                                            ))
+                                            .color(palette.text_secondary),
+                                    );
+                                    #[cfg(test)]
+                                    {
+                                        clock_rect = _clock_resp.rect;
+                                    }
+                                }
+                            }
+
+                            let left_rect = ui.available_rect_before_wrap();
+                            let left_size =
+                                egui::vec2(left_rect.width().max(0.0), left_rect.height().max(0.0));
+                            let _left_end = ui
+                                .allocate_ui_with_layout(
+                                    left_size,
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                        ui.spacing_mut().item_spacing.x = item_gap;
+                                        draw_status_left_group(ui, view, facts, compact, item_gap)
+                                    },
+                                )
+                                .inner;
+                            #[cfg(test)]
+                            {
+                                left_max_x = _left_end;
+                            }
+                        });
+                    });
+                });
+        });
+
+    StatusBarOutput {
+        go_devices,
+        #[cfg(test)]
+        clock_rect,
+        #[cfg(test)]
+        cost_rect,
+        #[cfg(test)]
+        left_max_x,
+        #[cfg(test)]
+        devices_rect,
+    }
+}
+
+struct HudOverlayOutput {
+    dismiss_warning: bool,
+    #[cfg(test)]
+    warning_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    warning_text_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    hide_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    toast_rect: Option<egui::Rect>,
+}
+
+fn draw_viewer_hud_overlays_in(
+    ui: &mut egui::Ui,
+    viewport_rect: egui::Rect,
+    compact: bool,
+    show_warning: Option<&str>,
+    toast: Option<(&str, bool)>,
+) -> HudOverlayOutput {
+    let mut output = HudOverlayOutput {
+        dismiss_warning: false,
+        #[cfg(test)]
+        warning_rect: None,
+        #[cfg(test)]
+        warning_text_rect: None,
+        #[cfg(test)]
+        hide_rect: None,
+        #[cfg(test)]
+        toast_rect: None,
+    };
+
+    if show_warning.is_none() && toast.is_none() {
+        return output;
+    }
+
+    let margin = if compact {
+        theme::SPACE_2
+    } else {
+        theme::SPACE_3
+    };
+    let max_banner_w = (viewport_rect.width() - margin * 2.0).clamp(0.0, 560.0);
+    if max_banner_w < 120.0 || viewport_rect.height() < 48.0 {
+        return output;
+    }
+
+    let palette = theme::palette_for(ui.ctx());
+    let pad_x = theme::SPACE_3;
+    let pad_y = theme::SPACE_2;
+    let mut warning_bottom = viewport_rect.min.y;
+
+    if let Some(warning) = show_warning {
+        let max_inner_w = (max_banner_w - pad_x * 2.0).max(0.0);
+        let hide_h = 24.0;
+        let hide_w = 56.0_f32
+            .min((max_inner_w - theme::SPACE_2) * 0.45)
+            .max(48.0)
+            .min(max_inner_w);
+        let gap = if max_inner_w > hide_w + theme::SPACE_3 {
+            theme::SPACE_3
+        } else {
+            theme::SPACE_2
+        };
+        let max_text_w = (max_inner_w - hide_w - gap).max(16.0);
+        let text_galley = ui.painter().layout(
+            warning.to_owned(),
+            theme::medium_font(12.5),
+            palette.hud_warning_fg,
+            max_text_w,
+        );
+        let text_w = text_galley.size().x.min(max_text_w);
+        let text_h = text_galley.size().y;
+        let row_h = text_h.max(hide_h);
+        let banner_w = (text_w + gap + hide_w + pad_x * 2.0).min(max_banner_w);
+        let banner_h = row_h + pad_y * 2.0;
+        let warn_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                viewport_rect.center().x - banner_w * 0.5,
+                viewport_rect.min.y + margin,
+            ),
+            egui::vec2(banner_w, banner_h),
+        );
+        warning_bottom = warn_rect.max.y;
+
+        let clip = viewport_rect.intersect(ui.clip_rect());
+        let painter = ui.painter().with_clip_rect(clip);
+        painter.rect(
+            warn_rect,
+            egui::CornerRadius::same(theme::RADIUS_CARD),
+            palette.hud_warning_bg,
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+        let text_rect = egui::Rect::from_min_size(
+            egui::pos2(warn_rect.min.x + pad_x, warn_rect.center().y - text_h * 0.5),
+            egui::vec2(text_w, text_h),
+        );
+        painter.galley(text_rect.min, text_galley, palette.hud_warning_fg);
+
+        let hide_slot = egui::Rect::from_min_size(
+            egui::pos2(
+                warn_rect.max.x - pad_x - hide_w,
+                warn_rect.center().y - hide_h * 0.5,
+            ),
+            egui::vec2(hide_w, hide_h),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(hide_slot), |ui| {
+            ui.set_clip_rect(clip);
+            let btn = theme::hud_warning_dismiss_button(ui, "Hide", egui::vec2(hide_w, hide_h));
+            if btn.clicked() {
+                output.dismiss_warning = true;
+            }
+            #[cfg(test)]
+            {
+                output.hide_rect = Some(btn.rect);
+            }
+        });
+
+        #[cfg(test)]
+        {
+            output.warning_rect = Some(warn_rect);
+            output.warning_text_rect = Some(text_rect);
+        }
+    }
+
+    if let Some((text, is_error)) = toast {
+        let (fill, border, text_color) = if is_error {
+            (palette.danger_bg, palette.danger_border, palette.danger_fg)
+        } else {
+            (
+                palette.card_bg,
+                palette.hairline_solid,
+                palette.text_primary,
+            )
+        };
+        let max_inner_w = (max_banner_w - pad_x * 2.0).max(40.0);
+        let toast_galley = ui.painter().layout(
+            text.to_owned(),
+            theme::medium_font(12.5),
+            text_color,
+            max_inner_w,
+        );
+        let text_w = toast_galley.size().x.min(max_inner_w);
+        let text_h = toast_galley.size().y;
+        let toast_w = (text_w + pad_x * 2.0).min(max_banner_w);
+        let toast_h = text_h + pad_y * 2.0;
+        let min_top = if show_warning.is_some() {
+            warning_bottom + theme::SPACE_2
+        } else {
+            viewport_rect.min.y + margin
+        };
+        let desired_top = (viewport_rect.max.y - margin - toast_h).max(min_top);
+        let toast_rect = egui::Rect::from_min_size(
+            egui::pos2(viewport_rect.center().x - toast_w * 0.5, desired_top),
+            egui::vec2(toast_w, toast_h),
+        );
+        let clip = viewport_rect.intersect(ui.clip_rect());
+        let painter = ui.painter().with_clip_rect(clip);
+        painter.rect(
+            toast_rect,
+            egui::CornerRadius::same(theme::RADIUS_CARD),
+            fill,
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(
+            toast_rect.min.x + pad_x,
+            toast_rect.center().y - text_h * 0.5,
+        );
+        painter.galley(text_pos, toast_galley, text_color);
+
+        #[cfg(test)]
+        {
+            output.toast_rect = Some(toast_rect);
+        }
+    }
+
+    output
+}
+
+fn draw_status_left_group(
+    ui: &mut egui::Ui,
+    view: Option<&SessionView>,
+    facts: Option<&DeviceFacts>,
+    compact: bool,
+    item_gap: f32,
+) -> f32 {
+    let palette = theme::palette_for(ui.ctx());
+    let avail = ui.available_width().max(0.0);
+    if avail < 10.0 {
+        return ui.cursor().min.x;
+    }
+
+    let Some(view) = view else {
+        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+        icons::paint_status_dot(
+            ui.painter(),
+            dot_rect.center(),
+            3.5,
+            theme::StatusTone::Warning.foreground(palette),
+        );
+        let rem = ui.available_width().max(0.0);
+        let mut last_x = dot_rect.max.x;
+        if rem >= 24.0 {
+            let label = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(rem, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("The session opens.")
+                                    .font(theme::medium_font(13.0))
+                                    .color(palette.text_primary),
+                            )
+                            .truncate(),
+                        )
+                    },
+                )
+                .inner;
+            last_x = last_x.max(label.rect.max.x);
+        }
+        return last_x;
+    };
+
+    let full_status = status_line(view, facts);
+    let tone = session_state_tone(&view.state);
+
+    let (dot_rect, dot_response) =
+        ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+    icons::paint_status_dot(
+        ui.painter(),
+        dot_rect.center(),
+        3.5,
+        tone.foreground(palette),
+    );
+    dot_response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, full_status.as_str()));
+    dot_response.on_hover_text(&full_status);
+    let mut last_x = dot_rect.max.x;
+
+    let rem = ui.available_width().max(0.0);
+    let device_name = facts
+        .map(|item| item.name.as_str())
+        .filter(|text| !text.is_empty())
+        .unwrap_or(view.device_name.as_str());
+    let type_chip = (!compact)
+        .then(|| {
+            facts
+                .map(|item| item.device_type.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_uppercase)
+        })
+        .flatten();
+    let firmware_chip = (!compact)
+        .then(|| {
+            facts
+                .and_then(|item| item.firmware.as_deref())
+                .filter(|text| !text.is_empty())
+        })
+        .flatten();
+    let state_text = state_label(&view.state);
+
+    let state_w = ui
+        .painter()
+        .layout_no_wrap(
+            state_text.to_owned(),
+            theme::medium_font(theme::FONT_SIZE_SMALL),
+            palette.text_primary,
+        )
+        .size()
+        .x
+        + theme::SPACE_2 * 2.0;
+    let type_w = type_chip.as_deref().map_or(0.0, |text| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_owned(),
+                theme::medium_font(theme::FONT_SIZE_SMALL),
+                palette.text_secondary,
+            )
+            .size()
+            .x
+            + 12.0
+    });
+    let fw_w = firmware_chip.map_or(0.0, |text| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::new(theme::FONT_SIZE_SMALL, egui::FontFamily::Monospace),
+                palette.text_secondary,
+            )
+            .size()
+            .x
+            + 12.0
+    });
+    let name_font = theme::semibold_font(13.0);
+    let natural_name_w = if device_name.is_empty() {
+        0.0
+    } else {
+        ui.painter()
+            .layout_no_wrap(
+                device_name.to_owned(),
+                name_font.clone(),
+                palette.text_primary,
+            )
+            .size()
+            .x
+    };
+
+    let show_state = rem >= state_w;
+    let mut fixed_w = if show_state { state_w } else { 0.0 };
+    let min_name_w = natural_name_w.min(56.0);
+    let min_name_need = if min_name_w > 0.0 {
+        min_name_w + if show_state { item_gap } else { 0.0 }
+    } else {
+        0.0
+    };
+
+    let show_type = type_w > 0.0 && fixed_w + item_gap + type_w + min_name_need <= rem;
+    if show_type {
+        fixed_w += type_w + item_gap;
+    }
+    let show_fw = fw_w > 0.0 && fixed_w + item_gap + fw_w + min_name_need <= rem;
+    if show_fw {
+        fixed_w += fw_w + item_gap;
+    }
+
+    let video_text = (!compact).then(|| video_label(&view.video));
+    let video_font = egui::FontId::new(12.5, egui::FontFamily::Proportional);
+    let video_nat_w = video_text.as_deref().map_or(0.0, |text| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), video_font.clone(), palette.text_secondary)
+            .size()
+            .x
+    });
+    let desired_video_w = video_nat_w.min(130.0);
+    let video_reserve =
+        if desired_video_w > 0.0 && fixed_w + item_gap + desired_video_w + min_name_need <= rem {
+            desired_video_w + item_gap
+        } else {
+            0.0
+        };
+
+    let name_gap = if show_state || show_type || show_fw {
+        item_gap
+    } else {
+        0.0
+    };
+    let max_name_w = (rem - fixed_w - video_reserve - name_gap).max(0.0);
+    if !device_name.is_empty() && max_name_w >= 24.0 {
+        let name_rich = egui::RichText::new(device_name)
+            .font(name_font)
+            .color(palette.text_primary);
+        let resp = if natural_name_w <= max_name_w {
+            ui.label(name_rich).on_hover_text(&full_status)
+        } else {
+            ui.allocate_ui_with_layout(
+                egui::vec2(max_name_w, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(name_rich).truncate())
+                        .on_hover_text(&full_status)
+                },
+            )
+            .inner
+        };
+        last_x = last_x.max(resp.rect.max.x);
+    }
+
+    if show_type && let Some(kind) = type_chip.as_deref() {
+        last_x = last_x.max(theme::chip_badge(ui, kind, false).rect.max.x);
+    }
+    if show_fw && let Some(fw) = firmware_chip {
+        last_x = last_x.max(theme::chip_badge(ui, fw, true).rect.max.x);
+    }
+    if show_state {
+        let pill = theme::status_pill(ui, tone, state_text, false).on_hover_text(&full_status);
+        last_x = last_x.max(pill.rect.max.x);
+    }
+
+    if let Some(text) = video_text {
+        let video_avail = ui.available_width().max(0.0);
+        if video_avail >= 36.0 {
+            let video_rich = egui::RichText::new(text)
+                .font(video_font)
+                .color(palette.text_secondary);
+            let resp = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(video_avail, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(video_rich).truncate())
+                            .on_hover_text(&full_status)
+                    },
+                )
+                .inner;
+            last_x = last_x.max(resp.rect.max.x);
+        }
+    }
+
+    last_x
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_video_placeholder_card(
     ui: &mut egui::Ui,
     rect: egui::Rect,
+    compact: bool,
+    show_spinner: bool,
     title: &str,
     detail: &str,
     extra: Option<&str>,
     help: Option<&str>,
-) {
+) -> Option<egui::Rect> {
     let palette = theme::palette_for(ui.ctx());
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+    let margin_x = if compact {
+        theme::SPACE_4
+    } else {
+        theme::SPACE_6
+    };
+    let card_w = (rect.width() - margin_x * 2.0).clamp(0.0, 420.0);
+    if card_w < 80.0 || rect.height() < 60.0 {
+        return None;
+    }
+    let card_pad = if compact {
+        theme::SPACE_4
+    } else {
+        theme::SPACE_5
+    };
+    let inner_w = (card_w - card_pad * 2.0).max(40.0);
+
+    let painter = ui.painter();
+    let title_galley = painter.layout(
+        title.to_owned(),
+        theme::semibold_font(theme::FONT_SIZE_SUBHEADING),
+        palette.video_text_primary,
+        inner_w,
+    );
+    let detail_galley = (!detail.is_empty()).then(|| {
+        painter.layout(
+            detail.to_owned(),
+            egui::FontId::new(theme::FONT_SIZE_BODY, egui::FontFamily::Proportional),
+            palette.video_text_secondary,
+            inner_w,
+        )
+    });
+    let extra_galley = extra.map(|text| {
+        painter.layout(
+            text.to_owned(),
+            egui::FontId::new(theme::FONT_SIZE_MONOSPACE, egui::FontFamily::Monospace),
+            palette.video_text_secondary,
+            inner_w,
+        )
+    });
+    let help_galley = help.map(|text| {
+        painter.layout(
+            text.to_owned(),
+            egui::FontId::new(11.5, egui::FontFamily::Proportional),
+            palette.video_text_muted,
+            inner_w,
+        )
+    });
+
+    let spinner_size = 22.0;
+    let mut content_h = title_galley.size().y;
+    if show_spinner {
+        content_h += spinner_size + theme::SPACE_3;
+    }
+    if let Some(g) = &detail_galley {
+        content_h += theme::SPACE_2 + g.size().y;
+    }
+    if let Some(g) = &extra_galley {
+        content_h += theme::SPACE_2 + g.size().y;
+    }
+    if let Some(g) = &help_galley {
+        content_h += theme::SPACE_3 + 1.0 + theme::SPACE_3 + g.size().y;
+    }
+
+    let card_h = content_h + card_pad * 2.0;
+    let top_y = (rect.center().y - card_h * 0.5).max(rect.min.y + theme::SPACE_3);
+    let card_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.center().x - card_w * 0.5, top_y),
+        egui::vec2(card_w, card_h),
+    );
+
+    ui.painter().rect(
+        card_rect,
+        egui::CornerRadius::same(theme::RADIUS_CARD),
+        palette.video_card_bg,
+        egui::Stroke::new(1.0, palette.video_bezel),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner_rect = card_rect.shrink(card_pad);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        ui.spacing_mut().item_spacing.y = 0.0;
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            ui.add_space((rect.height() * 0.35).max(16.0));
-            ui.colored_label(
-                palette.video_text_primary,
-                egui::RichText::new(title).size(22.0).strong(),
+            ui.set_max_width(inner_w);
+            if show_spinner {
+                ui.add(
+                    egui::Spinner::new()
+                        .size(spinner_size)
+                        .color(palette.video_accent),
+                );
+                ui.add_space(theme::SPACE_3);
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(title)
+                        .font(theme::semibold_font(theme::FONT_SIZE_SUBHEADING))
+                        .color(palette.video_text_primary),
+                )
+                .wrap(),
             );
             if !detail.is_empty() {
-                ui.add_space(6.0);
-                ui.colored_label(palette.video_text_secondary, detail);
+                ui.add_space(theme::SPACE_2);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(detail)
+                            .font(egui::FontId::new(
+                                theme::FONT_SIZE_BODY,
+                                egui::FontFamily::Proportional,
+                            ))
+                            .color(palette.video_text_secondary),
+                    )
+                    .wrap(),
+                );
             }
-            if let Some(extra) = extra {
-                ui.add_space(6.0);
-                ui.colored_label(palette.video_text_secondary, extra);
+            if let Some(extra_text) = extra {
+                ui.add_space(theme::SPACE_2);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(extra_text)
+                            .font(egui::FontId::new(
+                                theme::FONT_SIZE_MONOSPACE,
+                                egui::FontFamily::Monospace,
+                            ))
+                            .color(palette.video_text_secondary),
+                    )
+                    .wrap(),
+                );
             }
-            if let Some(help) = help {
-                ui.add_space(16.0);
-                ui.colored_label(palette.video_text_muted, help);
+            if let Some(help_text) = help {
+                ui.add_space(theme::SPACE_3);
+                let (line_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(inner_w, 1.0), egui::Sense::hover());
+                let line_y = ui.painter().round_to_pixel_center(line_rect.center().y);
+                ui.painter().hline(
+                    line_rect.x_range(),
+                    line_y,
+                    egui::Stroke::new(1.0, palette.video_bezel),
+                );
+                ui.add_space(theme::SPACE_3);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(help_text)
+                            .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                            .color(palette.video_text_muted),
+                    )
+                    .wrap(),
+                );
             }
         });
     });
+
+    Some(card_rect)
+}
+
+fn draw_drop_overlay(ui: &mut egui::Ui, rect: egui::Rect, compact: bool) -> Option<egui::Rect> {
+    let palette = theme::palette_for(ui.ctx());
+    ui.painter()
+        .rect_filled(rect, 0.0, palette.drop_overlay_scrim);
+
+    let inset = if compact {
+        theme::SPACE_3
+    } else {
+        theme::SPACE_5
+    };
+    let frame_rect = rect.shrink(inset);
+    if frame_rect.is_positive() {
+        ui.painter().rect_stroke(
+            frame_rect,
+            egui::CornerRadius::same(theme::RADIUS_CARD),
+            egui::Stroke::new(1.5, palette.video_accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let card_w = (rect.width() - inset * 2.0 - theme::SPACE_4 * 2.0).clamp(0.0, 360.0);
+    if card_w < 80.0 || rect.height() < 80.0 {
+        return None;
+    }
+    let card_pad = theme::SPACE_5;
+    let inner_w = (card_w - card_pad * 2.0).max(40.0);
+    let title_h = ui
+        .painter()
+        .layout(
+            String::from("Drop the .zip file to install it"),
+            theme::semibold_font(theme::FONT_SIZE_SUBHEADING),
+            palette.video_text_primary,
+            inner_w,
+        )
+        .size()
+        .y;
+    let detail_h = ui
+        .painter()
+        .layout(
+            String::from("Release the file to sideload the app."),
+            egui::FontId::new(12.5, egui::FontFamily::Proportional),
+            palette.video_text_secondary,
+            inner_w,
+        )
+        .size()
+        .y;
+
+    let icon_side = 28.0;
+    let content_h = icon_side + theme::SPACE_3 + title_h + theme::SPACE_2 + detail_h;
+    let card_h = content_h + card_pad * 2.0;
+    let top_y = (rect.center().y - card_h * 0.5).max(rect.min.y + theme::SPACE_2);
+    let card_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.center().x - card_w * 0.5, top_y),
+        egui::vec2(card_w, card_h),
+    );
+
+    ui.painter().rect(
+        card_rect,
+        egui::CornerRadius::same(theme::RADIUS_CARD),
+        palette.video_card_bg,
+        egui::Stroke::new(1.0, palette.video_accent),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner_rect = card_rect.shrink(card_pad);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.set_max_width(inner_w);
+            let (icon_rect, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(icon_side), egui::Sense::hover());
+            icons::paint_icon(
+                ui.painter(),
+                icon_rect,
+                Icon::Sideload,
+                palette.video_accent,
+            );
+            ui.add_space(theme::SPACE_3);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Drop the .zip file to install it")
+                        .font(theme::semibold_font(theme::FONT_SIZE_SUBHEADING))
+                        .color(palette.video_text_primary),
+                )
+                .wrap(),
+            );
+            ui.add_space(theme::SPACE_2);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Release the file to sideload the app.")
+                        .font(egui::FontId::new(12.5, egui::FontFamily::Proportional))
+                        .color(palette.video_text_secondary),
+                )
+                .wrap(),
+            );
+        });
+    });
+
+    Some(card_rect)
 }
 
 fn color_image_to_rgba(image: &egui::ColorImage) -> RgbaImage {
@@ -2365,9 +3198,9 @@ mod tests {
                 crate::layout::PanelSide::Left,
             ] {
                 for (win_w, win_h, expected_panel_w) in [
-                    (1508.0_f32, 748.0_f32, 228.0_f32),
+                    (1508.0_f32, 756.0_f32, 228.0_f32),
                     (640.0, 400.0, 200.0),
-                    (1508.0, 748.0, 228.0),
+                    (1508.0, 756.0, 228.0),
                 ] {
                     let raw = RawInput {
                         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(win_w, win_h))),
@@ -2589,5 +3422,303 @@ mod tests {
                 bottom.panel_rect
             );
         }
+    }
+
+    #[test]
+    fn status_bar_and_overlays_render_without_overlap_at_min_and_default_sizes() {
+        use eframe::egui::{self, RawInput, Rect, pos2, vec2};
+        use rv_engine::{RunClassView, SessionState, SessionView, VideoState};
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+
+        let view = SessionView {
+            device_id: 7,
+            device_name: String::from("very-long-production-living-room-qa-device-name-01"),
+            run_id: Some(42),
+            class: Some(RunClassView::Owned),
+            attached: false,
+            keep_running: false,
+            state: SessionState::Stopping,
+            video: VideoState::Connecting { attempt: 12 },
+            max_runtime_secs: Some(43_200),
+            runtime_secs: Some(36_123),
+            remaining_secs: Some(7_077),
+            cost_usd: Some(123.45),
+            idle_stop_secs: None,
+            idle_secs: 0,
+            held_keys: vec![String::from("Up")],
+            first_actions: Vec::new(),
+            notices: Vec::new(),
+        };
+        let facts = crate::status::DeviceFacts {
+            name: view.device_name.clone(),
+            device_type: String::from("stb"),
+            firmware: Some(String::from("v16.1.4-20261218-debug-b1213")),
+        };
+        let warning =
+            "the run stops in 4 minutes (max_runtime 5m); RCE has no route that adds time";
+
+        for pref in [
+            crate::theme::ThemePreference::Dark,
+            crate::theme::ThemePreference::Light,
+        ] {
+            pref.apply(&ctx);
+            for (win_w, win_h, side) in [
+                (1508.0_f32, 756.0_f32, crate::layout::PanelSide::Right),
+                (900.0, 600.0, crate::layout::PanelSide::Hidden),
+                (640.0, 400.0, crate::layout::PanelSide::Hidden),
+                (640.0, 400.0, crate::layout::PanelSide::Right),
+            ] {
+                let compact = crate::layout::is_compact_width(win_w);
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(win_w, win_h))),
+                    ..RawInput::default()
+                };
+                let mut panel_side = side;
+                let mut bar_out = None;
+                let mut hud_out = None;
+                let mut card_rect = None;
+                let mut drop_rect = None;
+                let mut viewport_rect = Rect::NOTHING;
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let palette = crate::theme::palette_for(ui.ctx());
+                    bar_out = Some(super::draw_viewer_status_bar_panel(
+                        ui,
+                        &mut panel_side,
+                        Some(&view),
+                        Some(&facts),
+                        win_w,
+                        false,
+                    ));
+                    if side != crate::layout::PanelSide::Hidden {
+                        let panel_w = crate::layout::inspector_width(win_w);
+                        egui::Panel::right("rv-remote-panel")
+                            .resizable(false)
+                            .show_separator_line(false)
+                            .exact_size(panel_w)
+                            .frame(egui::Frame::NONE.fill(palette.panel_bg))
+                            .show(ui, |_ui| {});
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(palette.video_backdrop))
+                        .show(ui, |ui| {
+                            let rect = ui.available_rect_before_wrap();
+                            viewport_rect = rect;
+                            card_rect = super::draw_video_placeholder_card(
+                                ui,
+                                rect,
+                                compact,
+                                true,
+                                "Starting the device",
+                                "RCE starts the device. This takes 20 s to 45 s.",
+                                None,
+                                Some(crate::status::HELP_TEXT),
+                            );
+                            hud_out = Some(super::draw_viewer_hud_overlays_in(
+                                ui,
+                                rect,
+                                compact,
+                                Some(warning),
+                                Some(("Saved still to /tmp/still.png.", false)),
+                            ));
+                            drop_rect = super::draw_drop_overlay(ui, rect, compact);
+                        });
+                });
+                out.textures_delta.clear();
+
+                let bar = bar_out.expect("status bar output must exist");
+                let hud = hud_out.expect("hud output must exist");
+                assert!(
+                    bar.cost_rect.max.x <= win_w && bar.cost_rect.min.x >= 0.0,
+                    "pref={pref:?} win_w={win_w} cost pill {:?} must stay inside {win_w}",
+                    bar.cost_rect
+                );
+                assert!(
+                    bar.clock_rect.max.x <= bar.cost_rect.min.x,
+                    "pref={pref:?} win_w={win_w} clock {:?} must not overlap cost pill {:?}",
+                    bar.clock_rect,
+                    bar.cost_rect
+                );
+                assert!(
+                    bar.left_max_x <= bar.clock_rect.min.x,
+                    "pref={pref:?} win_w={win_w} left group max_x={} must not collide with clock min_x={}",
+                    bar.left_max_x,
+                    bar.clock_rect.min.x
+                );
+
+                let warn_rect = hud.warning_rect.expect("warning banner must draw");
+                let warn_text_rect = hud.warning_text_rect.expect("warning text must draw");
+                let hide_rect = hud.hide_rect.expect("Hide button must draw");
+                let toast_rect = hud.toast_rect.expect("toast banner must draw");
+                let placeholder = card_rect.expect("placeholder card must draw");
+                let drop = drop_rect.expect("drop overlay card must draw");
+
+                assert!(
+                    warn_text_rect.max.x < hide_rect.min.x,
+                    "warning text {warn_text_rect:?} must not overlap Hide {hide_rect:?}"
+                );
+                assert!(
+                    hide_rect.max.x <= warn_rect.max.x,
+                    "Hide {hide_rect:?} must stay inside warning banner {warn_rect:?}"
+                );
+                assert!(
+                    warn_rect.max.y <= placeholder.min.y + 1.0,
+                    "top warning {warn_rect:?} must not overlap placeholder {placeholder:?}"
+                );
+                assert!(
+                    placeholder.max.y <= toast_rect.min.y + 1.0,
+                    "placeholder {placeholder:?} must not overlap bottom toast {toast_rect:?}"
+                );
+                assert!(
+                    toast_rect.max.y <= viewport_rect.max.y,
+                    "bottom toast {toast_rect:?} must stay inside viewport {viewport_rect:?}"
+                );
+                if !compact {
+                    assert!(
+                        toast_rect.width() < 360.0,
+                        "short toast {toast_rect:?} must hug its text width instead of 560 pt"
+                    );
+                }
+                assert!(
+                    drop.min.x >= viewport_rect.min.x && drop.max.x <= viewport_rect.max.x,
+                    "drop card {drop:?} must stay inside viewport {viewport_rect:?}"
+                );
+            }
+        }
+
+        // Narrow HUD widths keep Hide inside the warning frame, and a click dismisses it.
+        let narrow_vp = Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 200.0));
+        let mut hide_center = pos2(0.0, 0.0);
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(narrow_vp),
+                ..RawInput::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let hud = super::draw_viewer_hud_overlays_in(
+                        ui,
+                        narrow_vp,
+                        true,
+                        Some(warning),
+                        None,
+                    );
+                    let wrect = hud.warning_rect.expect("narrow warning must draw");
+                    let hrect = hud.hide_rect.expect("narrow Hide must draw");
+                    let trect = hud.warning_text_rect.expect("narrow text must draw");
+                    assert!(trect.max.x < hrect.min.x);
+                    assert!(hrect.max.x <= wrect.max.x);
+                    hide_center = hrect.center();
+
+                    // A tiny viewport must not overflow the placeholder or drop cards.
+                    let tiny = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+                    if let Some(c) = super::draw_video_placeholder_card(
+                        ui, tiny, true, false, "Title", "Detail", None, None,
+                    ) {
+                        assert!(c.width() <= tiny.width());
+                    }
+                    if let Some(d) = super::draw_drop_overlay(ui, tiny, true) {
+                        assert!(d.width() <= tiny.width());
+                    }
+                });
+            },
+        );
+        out.textures_delta.clear();
+
+        let mut dismissed = false;
+        for pressed in [true, false] {
+            let mut click_out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(narrow_vp),
+                    events: vec![
+                        egui::Event::PointerMoved(hide_center),
+                        egui::Event::PointerButton {
+                            pos: hide_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let hud = super::draw_viewer_hud_overlays_in(
+                            ui,
+                            narrow_vp,
+                            true,
+                            Some(warning),
+                            None,
+                        );
+                        dismissed |= hud.dismiss_warning;
+                    });
+                },
+            );
+            click_out.textures_delta.clear();
+        }
+        assert!(dismissed, "clicking Hide must set dismiss_warning");
+
+        // Pointer hover on the disabled Devices button shows its tooltip after the delay.
+        let hover_ctx = egui::Context::default();
+        crate::fonts::install(&hover_ctx);
+        crate::theme::install(&hover_ctx);
+        let mut devices_center = pos2(0.0, 0.0);
+        let bar_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0));
+        let mut side = crate::layout::PanelSide::Right;
+        let mut init_out = hover_ctx.run_ui(
+            RawInput {
+                screen_rect: Some(bar_rect),
+                time: Some(0.0),
+                ..RawInput::default()
+            },
+            |ui| {
+                let bar = super::draw_viewer_status_bar_panel(
+                    ui,
+                    &mut side,
+                    Some(&view),
+                    Some(&facts),
+                    640.0,
+                    false,
+                );
+                devices_center = bar.devices_rect.center();
+            },
+        );
+        init_out.textures_delta.clear();
+        let mut saw_disabled_tooltip = false;
+        for (idx, time) in [0.1_f64, 1.0, 1.2].into_iter().enumerate() {
+            let events = if idx == 0 {
+                vec![egui::Event::PointerMoved(devices_center)]
+            } else {
+                Vec::new()
+            };
+            let mut hover_out = hover_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(bar_rect),
+                    time: Some(time),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let _ = super::draw_viewer_status_bar_panel(
+                        ui,
+                        &mut side,
+                        Some(&view),
+                        Some(&facts),
+                        640.0,
+                        false,
+                    );
+                },
+            );
+            saw_disabled_tooltip |= hover_out.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text().contains("Stop the device first"))
+            });
+            hover_out.textures_delta.clear();
+        }
+        assert!(
+            saw_disabled_tooltip,
+            "hovering disabled Devices button must show the stop-first tooltip"
+        );
     }
 }

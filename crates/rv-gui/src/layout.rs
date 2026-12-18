@@ -67,7 +67,7 @@ pub const PANEL_WIDTH_COMPACT: f32 = 200.0;
 /// The window width breakpoint in logical points between compact and comfortable layouts.
 pub const COMPACT_WIDTH_THRESHOLD: f32 = 900.0;
 /// The height of the status line in logical points.
-pub const STATUS_HEIGHT: f32 = 28.0;
+pub const STATUS_HEIGHT: f32 = 36.0;
 /// The default size of the video area in logical points.
 pub const VIDEO_DEFAULT: [f32; 2] = [1280.0, 720.0];
 /// The smallest permitted inner size of the window.
@@ -162,6 +162,33 @@ pub fn inspector_width(viewport_width: f32) -> f32 {
     } else {
         PANEL_WIDTH
     }
+}
+
+/// Return the normalized UV rectangle and active size (`[width, height]`)
+/// for a crop of `active` inside a texture with `frame_size`.
+///
+/// An empty or out-of-bounds area falls back to the full texture.
+pub fn active_area_uv(frame_size: [u32; 2], active: rv_engine::frame::Rect) -> (Rect, [u32; 2]) {
+    let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let [fw, fh] = frame_size;
+    if fw == 0 || fh == 0 || active.width == 0 || active.height == 0 {
+        return (full_uv, frame_size);
+    }
+    if active.x >= fw || active.y >= fh {
+        return (full_uv, frame_size);
+    }
+    let x1 = active.x.saturating_add(active.width).min(fw);
+    let y1 = active.y.saturating_add(active.height).min(fh);
+    let cw = x1 - active.x;
+    let ch = y1 - active.y;
+    if cw == 0 || ch == 0 {
+        return (full_uv, frame_size);
+    }
+    let uv = Rect::from_min_max(
+        pos2(active.x as f32 / fw as f32, active.y as f32 / fh as f32),
+        pos2(x1 as f32 / fw as f32, y1 as f32 / fh as f32),
+    );
+    (uv, [cw, ch])
 }
 
 /// Return the default inner size for `VIDEO_DEFAULT`, the panel, and the status line.
@@ -293,9 +320,86 @@ mod tests {
 
     #[test]
     fn default_window_size_values() {
-        assert_eq!(default_window_size(PanelSide::Right), [1508.0, 748.0]);
-        assert_eq!(default_window_size(PanelSide::Left), [1508.0, 748.0]);
-        assert_eq!(default_window_size(PanelSide::Hidden), [1280.0, 748.0]);
+        assert_eq!(default_window_size(PanelSide::Right), [1508.0, 756.0]);
+        assert_eq!(default_window_size(PanelSide::Left), [1508.0, 756.0]);
+        assert_eq!(default_window_size(PanelSide::Hidden), [1280.0, 756.0]);
+    }
+
+    #[test]
+    fn active_area_uv_crops_and_falls_back_cleanly() {
+        let ui_rect = rv_engine::frame::Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let (uv, size) = active_area_uv([1920, 1080], ui_rect);
+        assert_eq!(size, [1280, 720]);
+        assert_rect_close(
+            uv,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0 / 1920.0, 720.0 / 1080.0)),
+        );
+
+        let full_rect = rv_engine::frame::Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let (uv, size) = active_area_uv([1920, 1080], full_rect);
+        assert_eq!(size, [1920, 1080]);
+        assert_rect_close(uv, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+
+        let offset = rv_engine::frame::Rect {
+            x: 320,
+            y: 180,
+            width: 640,
+            height: 360,
+        };
+        let (uv, size) = active_area_uv([1280, 720], offset);
+        assert_eq!(size, [640, 360]);
+        assert_rect_close(uv, Rect::from_min_max(pos2(0.25, 0.25), pos2(0.75, 0.75)));
+
+        let clamped = rv_engine::frame::Rect {
+            x: 1000,
+            y: 500,
+            width: 1000,
+            height: 1000,
+        };
+        let (uv, size) = active_area_uv([1280, 720], clamped);
+        assert_eq!(size, [280, 220]);
+        assert_rect_close(
+            uv,
+            Rect::from_min_max(pos2(1000.0 / 1280.0, 500.0 / 720.0), pos2(1.0, 1.0)),
+        );
+
+        let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        for (frame_size, bad) in [
+            ([0, 1080], ui_rect),
+            ([1920, 0], ui_rect),
+            (
+                [1920, 1080],
+                rv_engine::frame::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 720,
+                },
+            ),
+            (
+                [1920, 1080],
+                rv_engine::frame::Rect {
+                    x: 1920,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                },
+            ),
+        ] {
+            let (uv, size) = active_area_uv(frame_size, bad);
+            assert_eq!(size, frame_size);
+            assert_rect_close(uv, full_uv);
+        }
     }
 
     #[test]

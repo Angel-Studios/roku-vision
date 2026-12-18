@@ -1,3 +1,6 @@
-//! Frame types and the color convert for a surface that draws video.
+//! Frame types, active area detection, and color convert for a surface that draws video.
 
-pub use rv_decode::{DecodedFrame, Frame, Rect, RgbaImage, encode_png, i420_to_rgba};
+pub use rv_decode::{
+    ActiveArea, AreaRule, DecodedFrame, Frame, Rect, RgbaImage, detect_active_area, encode_png,
+    i420_to_rgba,
+};

@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use rv_engine::frame::{Rect, RgbaImage, i420_to_rgba};
+use rv_engine::frame::{AreaRule, Rect, RgbaImage, detect_active_area, i420_to_rgba};
 use rv_engine::{
     Account, AccountOptions, CancellationToken, CloseOptions, CloseOutcome, DeviceKind, DeviceView,
     Error, ErrorKind, FrameSlot, NewDevice, Result, Secret, Session, SessionOptions, SideloadView,
@@ -459,10 +459,11 @@ fn format_input_error(command: &InputCommand, err: &Error) -> String {
     }
 }
 
-/// Converted RGBA frame ready for texture upload on the UI thread.
+/// Converted RGBA frame and active picture area ready for texture upload on the UI thread.
 #[derive(Debug)]
 pub(crate) struct PendingFrame {
     pub(crate) rgba: RgbaImage,
+    pub(crate) active_area: Rect,
     #[allow(dead_code)] // Tests check the decoder sequence number.
     pub(crate) sequence: u64,
     pub(crate) convert: Duration,
@@ -522,32 +523,38 @@ pub(crate) fn spawn_frame_feeder(
             if let Some(decoded) = current {
                 let sequence = decoded.sequence;
                 let converted = tokio::task::spawn_blocking(move || {
-                    let area = Rect {
+                    let full = Rect {
                         x: 0,
                         y: 0,
                         width: decoded.frame.width,
                         height: decoded.frame.height,
                     };
+                    let detected = detect_active_area(&decoded.frame);
+                    let active_area = match detected.rule {
+                        AreaRule::Blank => full,
+                        AreaRule::Full | AreaRule::Ui1280x720 => detected.rect,
+                    };
                     let start = Instant::now();
-                    let rgba = i420_to_rgba(&decoded.frame, area);
+                    let rgba = i420_to_rgba(&decoded.frame, full);
                     let elapsed = start.elapsed();
-                    (rgba, elapsed)
+                    (rgba, active_area, elapsed)
                 })
                 .await;
 
                 match converted {
-                    Ok((Ok(rgba), convert)) => {
+                    Ok((Ok(rgba), active_area, convert)) => {
                         if cancel.is_cancelled() {
                             break;
                         }
                         sink.store(PendingFrame {
                             rgba,
+                            active_area,
                             sequence,
                             convert,
                         });
                         notify();
                     }
-                    Ok((Err(_), _)) => {}
+                    Ok((Err(_), _, _)) => {}
                     Err(_) => break,
                 }
             }
@@ -897,6 +904,15 @@ mod tests {
             assert_eq!(frame.rgba.width, 1920);
             assert_eq!(frame.rgba.height, 1080);
             assert_eq!(frame.rgba.data.len(), 1920 * 1080 * 4);
+            assert_eq!(
+                frame.active_area,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                }
+            );
             assert!(frame.sequence >= 1);
             assert!(frame.convert > Duration::ZERO);
             assert!(notify_count.load(Ordering::Acquire) >= 1);
@@ -1233,6 +1249,12 @@ mod tests {
                 width: 2,
                 height: 2,
                 data: vec![0; 16],
+            },
+            active_area: Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
             },
             sequence,
             convert: Duration::from_millis(1),

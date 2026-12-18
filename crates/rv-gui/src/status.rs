@@ -196,6 +196,23 @@ pub fn video_area_text(view: &SessionView, has_frame: bool) -> Option<AreaText> 
     }
 }
 
+/// Return `true` when the video area shows a spinner for active work.
+pub fn video_shows_spinner(view: &SessionView, has_frame: bool) -> bool {
+    match &view.state {
+        SessionState::Starting | SessionState::Booting | SessionState::Stopping => true,
+        SessionState::Ready => {
+            !has_frame
+                && matches!(
+                    view.video,
+                    VideoState::Connecting { .. }
+                        | VideoState::Retry { .. }
+                        | VideoState::Live { .. }
+                )
+        }
+        SessionState::Stopped { .. } | SessionState::Closed | SessionState::Failed { .. } => false,
+    }
+}
+
 /// Return the message of the newest `RuntimeWarning` notice of `view`.
 pub fn runtime_warning(view: &SessionView) -> Option<String> {
     view.notices
@@ -580,6 +597,86 @@ mod tests {
             HELP_TEXT,
             "Keys: arrows, Enter (OK), Esc (Back), Home, Backspace. Type to send text. Drop a .zip file here to sideload."
         );
+    }
+
+    #[test]
+    fn video_spinner_matches_active_transitions() {
+        assert!(video_shows_spinner(
+            &sample_view(SessionState::Starting, VideoState::Off),
+            false
+        ));
+        assert!(video_shows_spinner(
+            &sample_view(SessionState::Booting, VideoState::Off),
+            false
+        ));
+        assert!(video_shows_spinner(
+            &sample_view(SessionState::Stopping, VideoState::Off),
+            false
+        ));
+        assert!(video_shows_spinner(
+            &sample_view(SessionState::Ready, VideoState::Connecting { attempt: 1 }),
+            false
+        ));
+        assert!(video_shows_spinner(
+            &sample_view(
+                SessionState::Ready,
+                VideoState::Retry {
+                    attempt: 1,
+                    delay_ms: 1_000,
+                    message: String::from("retry"),
+                },
+            ),
+            false
+        ));
+        assert!(video_shows_spinner(
+            &sample_view(
+                SessionState::Ready,
+                VideoState::Live {
+                    transport: String::from("udp"),
+                },
+            ),
+            false
+        ));
+        assert!(!video_shows_spinner(
+            &sample_view(
+                SessionState::Ready,
+                VideoState::Live {
+                    transport: String::from("udp"),
+                },
+            ),
+            true
+        ));
+        assert!(!video_shows_spinner(
+            &sample_view(SessionState::Ready, VideoState::Off),
+            false
+        ));
+        assert!(!video_shows_spinner(
+            &sample_view(
+                SessionState::Ready,
+                VideoState::Failed {
+                    message: String::from("no decoder"),
+                },
+            ),
+            false
+        ));
+        assert!(!video_shows_spinner(
+            &sample_view(SessionState::Stopped { proof: None }, VideoState::Off),
+            false
+        ));
+        assert!(!video_shows_spinner(
+            &sample_view(SessionState::Closed, VideoState::Off),
+            false
+        ));
+        assert!(!video_shows_spinner(
+            &sample_view(
+                SessionState::Failed {
+                    kind: String::from("failed"),
+                    message: String::from("error"),
+                },
+                VideoState::Off,
+            ),
+            false
+        ));
     }
 
     #[test]

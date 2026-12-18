@@ -191,6 +191,12 @@ pub fn current_preference(ctx: &egui::Context) -> ThemePreference {
 pub struct Palette {
     /// Dark frame behind the 16:9 device video.
     pub video_backdrop: Color32,
+    /// Single-level dark card surface over the video viewport.
+    pub video_card_bg: Color32,
+    /// Hairline bezel color around the cropped video rectangle and video cards.
+    pub video_bezel: Color32,
+    /// Mint-Teal accent color for spinners and drop frames over the dark video viewport.
+    pub video_accent: Color32,
     /// Primary text over the dark video viewport.
     pub video_text_primary: Color32,
     /// Secondary text over the dark video viewport.
@@ -290,6 +296,9 @@ pub struct Palette {
 /// Dark Mode semantic palette: Graphite Slate and Signal Teal.
 pub const DARK_PALETTE: Palette = Palette {
     video_backdrop: Color32::from_rgb(0x09, 0x0B, 0x0E),
+    video_card_bg: Color32::from_rgb(0x18, 0x1D, 0x25),
+    video_bezel: Color32::from_rgb(0x24, 0x2B, 0x36),
+    video_accent: Color32::from_rgb(0x38, 0xD9, 0xC5),
     video_text_primary: Color32::from_rgb(0xF1, 0xF5, 0xF8),
     video_text_secondary: Color32::from_rgb(0x9E, 0xA8, 0xB8),
     video_text_muted: Color32::from_rgb(0x82, 0x8E, 0x9F),
@@ -347,6 +356,9 @@ pub const DARK_PALETTE: Palette = Palette {
 /// Light Mode semantic palette: Alabaster Slate and Signal Teal.
 pub const LIGHT_PALETTE: Palette = Palette {
     video_backdrop: Color32::from_rgb(0x0E, 0x11, 0x16),
+    video_card_bg: Color32::from_rgb(0x18, 0x1D, 0x25),
+    video_bezel: Color32::from_rgb(0x24, 0x2B, 0x36),
+    video_accent: Color32::from_rgb(0x38, 0xD9, 0xC5),
     video_text_primary: Color32::from_rgb(0xF1, 0xF5, 0xF8),
     video_text_secondary: Color32::from_rgb(0x9E, 0xA8, 0xB8),
     video_text_muted: Color32::from_rgb(0x82, 0x8E, 0x9F),
@@ -430,6 +442,17 @@ pub enum StatusTone {
 }
 
 impl StatusTone {
+    /// Return the semantic foreground color for `self` in `p`.
+    pub const fn foreground(self, p: &Palette) -> Color32 {
+        match self {
+            Self::Neutral => p.text_secondary,
+            Self::Accent => p.accent_text,
+            Self::Success => p.success_fg,
+            Self::Warning => p.warning_fg,
+            Self::Danger => p.danger_fg,
+        }
+    }
+
     fn colors(self, p: &Palette) -> (Color32, Color32, Color32) {
         match self {
             Self::Neutral => (p.chip_fill, p.hairline_solid, p.text_secondary),
@@ -1354,6 +1377,66 @@ pub fn keyboard_hint_icon(ui: &mut Ui, tooltip: &str) -> Response {
     response.on_hover_text(tooltip)
 }
 
+/// Draw a high-contrast dismiss button inside the amber runtime warning HUD banner.
+pub fn hud_warning_dismiss_button(ui: &mut Ui, label: &str, size: Vec2) -> Response {
+    let p = palette_for(ui.ctx());
+    let desired = vec2(
+        sanitize_dim(size.x).max(48.0),
+        sanitize_dim(size.y).max(24.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hover_fill = p.hud_warning_bg.lerp_to_gamma(p.hud_warning_fg, 0.14);
+        let fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("hud_fill"),
+            hovered,
+            pressed,
+            p.hud_warning_bg,
+            hover_fill,
+            p.hud_warning_fg,
+        );
+        let text_color = if pressed {
+            p.hud_warning_bg
+        } else {
+            p.hud_warning_fg
+        };
+        let stroke = if response.has_focus() && enabled {
+            Stroke::new(FOCUS_STROKE_WIDTH, p.hud_warning_fg)
+        } else {
+            Stroke::new(1.0, p.hud_warning_fg)
+        };
+
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+        let font_id = medium_font(FONT_SIZE_SMALL + 1.0);
+        let galley = painter.layout_no_wrap(label.to_owned(), font_id, text_color);
+        let text_pos = pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        )
+        .round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, text_color);
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    response
+}
+
 /// Return a recessed container [`Frame`] for the squircle D-pad well (`10 pt` radius).
 pub fn recessed_well_frame(ctx: &egui::Context, padding: i8) -> Frame {
     let p = palette_for(ctx);
@@ -1612,6 +1695,30 @@ mod tests {
             p.video_backdrop,
             4.5,
         );
+        assert_contrast(
+            "dark video primary on card",
+            p.video_text_primary,
+            p.video_card_bg,
+            7.0,
+        );
+        assert_contrast(
+            "dark video secondary on card",
+            p.video_text_secondary,
+            p.video_card_bg,
+            7.0,
+        );
+        assert_contrast(
+            "dark video muted on card",
+            p.video_text_muted,
+            p.video_card_bg,
+            4.5,
+        );
+        assert_contrast(
+            "dark video accent on card",
+            p.video_accent,
+            p.video_card_bg,
+            7.0,
+        );
     }
 
     #[test]
@@ -1707,6 +1814,30 @@ mod tests {
             p.video_text_muted,
             p.video_backdrop,
             4.5,
+        );
+        assert_contrast(
+            "light video primary on card",
+            p.video_text_primary,
+            p.video_card_bg,
+            7.0,
+        );
+        assert_contrast(
+            "light video secondary on card",
+            p.video_text_secondary,
+            p.video_card_bg,
+            7.0,
+        );
+        assert_contrast(
+            "light video muted on card",
+            p.video_text_muted,
+            p.video_card_bg,
+            4.5,
+        );
+        assert_contrast(
+            "light video accent on card",
+            p.video_accent,
+            p.video_card_bg,
+            7.0,
         );
     }
 
@@ -2394,6 +2525,10 @@ mod tests {
                     ui.spacing_mut().slider_width = 140.0;
                     let slider = volume_slider(ui, &mut vol, 0..=100);
                     assert!(slider.rect.width() > 0.0 && slider.rect.height() <= 20.0);
+
+                    let hide = hud_warning_dismiss_button(ui, "Hide", vec2(56.0, 24.0));
+                    assert_eq!(hide.rect.size(), vec2(56.0, 24.0));
+                    assert_eq!(StatusTone::Success.foreground(p), p.success_fg);
                 });
             });
             let expected_handle_fill = if ctx.theme() == Theme::Dark {
