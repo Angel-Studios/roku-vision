@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use rv_testkit::redact::{RedactError, Redactor};
 use serde_json::{Value, json};
@@ -634,17 +633,7 @@ fn refuses_non_empty_output_folder() {
 }
 
 fn run_example(args: &[&std::ffi::OsStr]) -> std::process::Output {
-    Command::new(env!("CARGO"))
-        .args([
-            "run",
-            "--quiet",
-            "--locked",
-            "-p",
-            "rv-testkit",
-            "--example",
-            "redact",
-            "--",
-        ])
+    rv_testkit::redact_example()
         .args(args)
         .output()
         .expect("run redact example")

@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use rv_testkit::redact::Redactor;
 use serde_json::{Value, json};
@@ -568,17 +567,8 @@ fn example_binary_supports_janus_flag() {
         }),
     );
 
-    let status = Command::new(env!("CARGO"))
-        .args([
-            "run",
-            "--quiet",
-            "-p",
-            "rv-testkit",
-            "--example",
-            "redact",
-            "--",
-            "--janus",
-        ])
+    let status = rv_testkit::redact_example()
+        .arg("--janus")
         .arg(&raw)
         .arg(&out)
         .status()

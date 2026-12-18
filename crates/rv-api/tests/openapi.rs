@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::time::timeout;
 
 fn openapi_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/api/openapi.json")
+    rv_testkit::workspace_root().join("docs/api/openapi.json")
 }
 
 fn fill_route_params(template: &str) -> String {

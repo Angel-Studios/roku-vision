@@ -395,8 +395,7 @@ mod tests {
 
     #[test]
     fn answer_for_recorded_live_offer_contains_expected_lines() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../rv-testkit/testdata/janus/live-check-2/007-janus-in-event.json");
+        let path = rv_testkit::janus_recorded_dir().join("007-janus-in-event.json");
         let text = std::fs::read_to_string(path).expect("read recorded offer");
         let value: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
         let offer = value["body"]["jsep"]["sdp"]

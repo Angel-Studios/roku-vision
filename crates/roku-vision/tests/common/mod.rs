@@ -14,6 +14,11 @@ use rv_testkit::rce::RceStandIn;
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// Return the path of the `roku-vision` binary for the current test run.
+pub(crate) fn roku_vision_bin() -> PathBuf {
+    rv_testkit::bin_path("roku-vision", env!("CARGO_BIN_EXE_roku-vision"))
+}
+
 /// Isolated temporary folders and an in-process [`RceStandIn`].
 pub(crate) struct TestEnv {
     pub(crate) standin: RceStandIn,
@@ -56,7 +61,7 @@ impl TestEnv {
 
     /// Build a `roku-vision` command with isolated folders and clean environment variables.
     pub(crate) fn command(&self) -> Command {
-        let mut cmd = assert_cmd::cargo::cargo_bin_cmd!("roku-vision");
+        let mut cmd = Command::new(roku_vision_bin());
         cmd.current_dir(&self.work)
             .env("ROKU_VISION_CONFIG_DIR", &self.config)
             .env("ROKU_VISION_STATE_DIR", &self.state)
@@ -79,7 +84,7 @@ impl TestEnv {
 
     /// Build a `std::process::Command` with isolated folders and piped output.
     pub(crate) fn std_command(&self) -> StdCommand {
-        let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin!("roku-vision"));
+        let mut cmd = StdCommand::new(roku_vision_bin());
         cmd.current_dir(&self.work)
             .env("ROKU_VISION_CONFIG_DIR", &self.config)
             .env("ROKU_VISION_STATE_DIR", &self.state)

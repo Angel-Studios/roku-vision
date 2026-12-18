@@ -19,11 +19,7 @@ const PLANNED_CRATES: [&str; 10] = [
 ];
 
 fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("rv-testkit sits two folders below the workspace root")
-        .to_path_buf()
+    rv_testkit::workspace_root()
 }
 
 fn read_text(path: &Path) -> String {
