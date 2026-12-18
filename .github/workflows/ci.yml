@@ -46,6 +46,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The Windows runner has 16 GB of memory. Four parallel rustc and link processes for
+      # the test binaries used all of it ("rustc-LLVM ERROR: out of memory").
+      - name: Limit the build jobs on Windows
+        if: runner.os == 'Windows'
+        run: echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+
       # The hosted Linux runner has about 14 GB of free disk. Remove large tools that the
       # gates do not use, so the test binaries have space.
       - name: Free disk space on Linux
