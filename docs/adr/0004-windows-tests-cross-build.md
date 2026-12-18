@@ -1,7 +1,8 @@
 # ADR 0004: Build the Windows tests on Linux
 
-**Status:** Proposed
-**Date:** 2026-12-18
+**Status:** Accepted
+**Date:** 2026-12-18. The owner accepted it on 2026-12-18, with the Microsoft license
+terms of the CRT and Windows SDK packages.
 
 ## Context
 
@@ -42,9 +43,8 @@ on Linux, and `cargo-nextest` packs the test binaries into an archive for a diff
 - The Windows test job needs no Rust build and no Rust toolchain on Windows.
 - Each new test uses the run-time helpers of `rv-testkit` in place of build-time `env!`
   paths.
-- Open owner decision: `cargo-xwin` downloads the Microsoft CRT and Windows SDK (about
-  1 GB), and CI caches that download. The Microsoft license terms of these packages apply
-  to each download. The owner must accept these terms before this record changes to
-  `Accepted`. If the owner refuses them, the other option is the target
+- `cargo-xwin` downloads the Microsoft CRT and Windows SDK (about 1 GB), and CI caches
+  that download. The Microsoft license terms of these packages apply to each download.
+  The owner accepted these terms on 2026-12-18. The other option was the target
   `x86_64-pc-windows-gnu` with the MinGW tools from Ubuntu. That target is not the target
   of the release.

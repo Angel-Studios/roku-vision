@@ -444,6 +444,8 @@ The owner made these decisions on 2026-12-18:
   `ttf-parser` advisory entry in `deny.toml`.
 - The macOS bundle identifier is `com.angel.roku-vision`. The first version is 0.1.0.
 - The Keychain check of risk R10 is not necessary, because the app works on the Mac.
+- The Microsoft license terms of the CRT and Windows SDK packages, which `cargo-xwin`
+  downloads for the Windows test build of [ADR 0004](adr/0004-windows-tests-cross-build.md).
 
 ## 9. Later items
 
