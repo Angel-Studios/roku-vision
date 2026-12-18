@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use crate::fonts;
+use crate::icons::{self, Icon};
 
 /// Tight inline gap between an icon and a label, in logical points.
 pub const SPACE_1: f32 = 4.0;
@@ -1101,11 +1102,40 @@ pub fn vertical_hairline(ui: &mut Ui, height: f32) -> Response {
     response
 }
 
-/// Draw a button that cycles [`ThemePreference`] through `System`, `Dark`, and `Light`.
+/// Draw a button with a vector icon and a label that cycles [`ThemePreference`].
 pub fn theme_toggle_button(ui: &mut Ui) -> Response {
     let pref = current_preference(ui.ctx());
-    let response = secondary_button_sized(ui, pref.label(), vec2(0.0, COMPACT_CONTROL_HEIGHT))
-        .on_hover_text(pref.tooltip());
+    let icon = Icon::from_theme_preference(pref);
+    let response = icon_button(
+        ui,
+        ButtonKind::Secondary,
+        pref.label(),
+        pref.tooltip(),
+        vec2(0.0, COMPACT_CONTROL_HEIGHT),
+        14.0,
+        |painter, rect, color| icons::paint_icon(painter, rect, icon, color),
+    )
+    .on_hover_text(pref.tooltip());
+    if response.clicked() {
+        pref.next().apply(ui.ctx());
+    }
+    response
+}
+
+/// Draw a compact icon-only button that cycles [`ThemePreference`].
+pub fn theme_toggle_icon_button(ui: &mut Ui) -> Response {
+    let pref = current_preference(ui.ctx());
+    let icon = Icon::from_theme_preference(pref);
+    let response = icon_button(
+        ui,
+        ButtonKind::Secondary,
+        "",
+        pref.tooltip(),
+        vec2(COMPACT_CONTROL_HEIGHT, COMPACT_CONTROL_HEIGHT),
+        14.0,
+        |painter, rect, color| icons::paint_icon(painter, rect, icon, color),
+    )
+    .on_hover_text(pref.tooltip());
     if response.clicked() {
         pref.next().apply(ui.ctx());
     }
@@ -1558,6 +1588,12 @@ mod tests {
                                 && toggle.rect.height() == COMPACT_CONTROL_HEIGHT
                         );
 
+                        let compact_toggle = theme_toggle_icon_button(ui);
+                        assert_eq!(
+                            compact_toggle.rect.size(),
+                            vec2(COMPACT_CONTROL_HEIGHT, COMPACT_CONTROL_HEIGHT)
+                        );
+
                         let mut level = 75_u8;
                         let slider = accent_slider(
                             ui,
@@ -1676,6 +1712,105 @@ mod tests {
                     .is_zero(),
                 "theme toggle click must request an immediate repaint"
             );
+        }
+    }
+
+    #[test]
+    fn theme_toggle_icon_button_cycles_on_click_and_keyboard() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        let mut button_id = None;
+        let mut button_center = pos2(0.0, 0.0);
+        let mut first = ctx.run_ui(RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let r = theme_toggle_icon_button(ui);
+                button_id = Some(r.id);
+                button_center = r.rect.center();
+            });
+        });
+        first.textures_delta.clear();
+
+        // A pointer click cycles System to Dark.
+        let mut down = ctx.run_ui(
+            RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(button_center),
+                    egui::Event::PointerButton {
+                        pos: button_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = theme_toggle_icon_button(ui);
+                });
+            },
+        );
+        down.textures_delta.clear();
+        let mut up = ctx.run_ui(
+            RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(button_center),
+                    egui::Event::PointerButton {
+                        pos: button_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r = theme_toggle_icon_button(ui);
+                    button_id = Some(r.id);
+                });
+            },
+        );
+        up.textures_delta.clear();
+        assert_eq!(current_preference(&ctx), ThemePreference::Dark);
+
+        // Enter cycles a focused button from Dark to Light, and Space cycles Light to System.
+        for (key, expected) in [
+            (egui::Key::Enter, ThemePreference::Light),
+            (egui::Key::Space, ThemePreference::System),
+        ] {
+            ctx.memory_mut(|m| m.request_focus(button_id.expect("button id must exist")));
+            let mut key_out = ctx.run_ui(
+                RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let r = theme_toggle_icon_button(ui);
+                        button_id = Some(r.id);
+                    });
+                },
+            );
+            assert!(
+                key_out
+                    .viewport_output
+                    .get(&egui::ViewportId::ROOT)
+                    .expect("root viewport output must exist")
+                    .repaint_delay
+                    .is_zero(),
+                "keyboard theme change must request an immediate repaint"
+            );
+            key_out.textures_delta.clear();
+            assert_eq!(current_preference(&ctx), expected);
         }
     }
 
