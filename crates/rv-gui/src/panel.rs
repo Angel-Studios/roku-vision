@@ -43,9 +43,9 @@ pub enum RemoteButton {
 }
 
 impl RemoteButton {
-    /// Return the remote key that this button sends.
-    pub fn key(self) -> RemoteKey {
-        let name = match self {
+    /// Return the canonical Roku key name that this button sends.
+    pub const fn key_name(self) -> &'static str {
+        match self {
             Self::Power => "PowerOff",
             Self::Back => "Back",
             Self::Home => "Home",
@@ -62,8 +62,12 @@ impl RemoteButton {
             Self::VolumeDown => "VolumeDown",
             Self::VolumeMute => "VolumeMute",
             Self::VolumeUp => "VolumeUp",
-        };
-        known_key(name)
+        }
+    }
+
+    /// Return the remote key that this button sends.
+    pub fn key(self) -> RemoteKey {
+        known_key(self.key_name())
     }
 
     /// Return the short button label shown in the panel.

@@ -19,9 +19,10 @@ use crate::audio::{AudioControl, AudioOutput, OutputState, sound_row};
 use crate::controller::{
     Controller, FrameSink, InputHandle, UiMsg, spawn_frame_feeder, spawn_input_worker,
 };
+use crate::icons::{self, Icon};
 use crate::keymap::{InputTranslator, KeyMap};
-use crate::layout::{PANEL_WIDTH, PanelSide, STATUS_HEIGHT, fit_aspect};
-use crate::panel::{ButtonTracker, PANEL_ACTIONS, PANEL_ROWS, PanelAction, RemoteButton};
+use crate::layout::{PanelSide, STATUS_HEIGHT, fit_aspect, inspector_width, is_compact_width};
+use crate::panel::{ButtonTracker, PanelAction, RemoteButton};
 use crate::screens::{
     RowAction, Screen, StartChoices, StartForm, TOKEN_STEPS, approval_question, device_rows,
     first_screen, needs_approval, new_device_request, screen_after_login, start_form,
@@ -909,6 +910,7 @@ impl RvApp {
         view: Option<&SessionView>,
         now: Instant,
     ) -> Option<RemoteButton> {
+        let viewport_width = ui.max_rect().width();
         let is_end = view.is_some_and(|item| item.state.is_end());
         let mut go_devices = false;
         let mut pointer_button: Option<RemoteButton> = None;
@@ -943,83 +945,9 @@ impl RvApp {
             });
 
         if self.panel_side != PanelSide::Hidden {
-            let panel = match self.panel_side {
-                PanelSide::Left => egui::Panel::left("rv-remote-panel"),
-                PanelSide::Right => egui::Panel::right("rv-remote-panel"),
-                PanelSide::Hidden => unreachable!(),
-            };
-            let enabled = view.is_some() && !is_end;
-            panel
-                .resizable(false)
-                .exact_size(PANEL_WIDTH)
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.add_space(4.0);
-                        let mac = cfg!(target_os = "macos");
-                        for row in PANEL_ROWS {
-                            let count = row.len() as f32;
-                            let spacing = ui.spacing().item_spacing.x;
-                            let width = ((ui.available_width() - spacing * (count - 1.0)) / count)
-                                .max(24.0);
-                            ui.horizontal(|ui| {
-                                for &button in *row {
-                                    let response = ui
-                                        .add_sized([width, 28.0], egui::Button::new(button.label()))
-                                        .on_hover_text(button.hint(mac));
-                                    if response.is_pointer_button_down_on() {
-                                        pointer_button = Some(button);
-                                    }
-                                }
-                            });
-                        }
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        let audio_state = self
-                            .audio_output
-                            .as_ref()
-                            .map_or(OutputState::Off, AudioOutput::state);
-                        let muted = self.audio_control.muted();
-                        let row = sound_row(&audio_state, muted);
-                        let mut volume = self.audio_control.volume();
-                        ui.add_enabled_ui(row.enabled, |ui| {
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 28.0],
-                                    egui::Button::new(row.label).selected(!muted),
-                                )
-                                .on_hover_text(&row.hint)
-                                .on_disabled_hover_text(&row.hint)
-                                .clicked()
-                            {
-                                self.audio_control.toggle_muted();
-                            }
-                            ui.add_space(4.0);
-                            if ui
-                                .add(egui::Slider::new(&mut volume, 0..=100).suffix(" %"))
-                                .on_hover_text(&row.hint)
-                                .on_disabled_hover_text(&row.hint)
-                                .changed()
-                            {
-                                self.audio_control.set_volume(volume);
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        for &action in PANEL_ACTIONS {
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 28.0],
-                                    egui::Button::new(panel_action_label(action)),
-                                )
-                                .clicked()
-                            {
-                                panel_action = Some(action);
-                            }
-                        }
-                    });
-                });
+            let (btn, act) = self.draw_viewer_inspector(ui, view, viewport_width, is_end);
+            pointer_button = btn;
+            panel_action = act;
         }
 
         let mut dropped_zip: Option<PathBuf> = None;
@@ -1180,6 +1108,29 @@ impl RvApp {
         }
 
         pointer_button
+    }
+
+    fn draw_viewer_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: Option<&SessionView>,
+        viewport_width: f32,
+        is_end: bool,
+    ) -> (Option<RemoteButton>, Option<PanelAction>) {
+        let audio_state = self
+            .audio_output
+            .as_ref()
+            .map_or(OutputState::Off, AudioOutput::state);
+        let output = draw_viewer_inspector_panel(
+            ui,
+            self.panel_side,
+            view,
+            viewport_width,
+            is_end,
+            &audio_state,
+            &self.audio_control,
+        );
+        (output.pointer_button, output.panel_action)
     }
 
     fn start_sideload_install(&mut self, path: PathBuf, now: Instant) {
@@ -1705,6 +1656,600 @@ fn panel_action_label(action: PanelAction) -> &'static str {
     }
 }
 
+struct InspectorOutput {
+    pointer_button: Option<RemoteButton>,
+    panel_action: Option<PanelAction>,
+    #[cfg(test)]
+    panel_rect: egui::Rect,
+    #[cfg(test)]
+    up_rect: egui::Rect,
+    #[cfg(test)]
+    sideload_rect: egui::Rect,
+    #[cfg(test)]
+    snapshot_rect: egui::Rect,
+    #[cfg(test)]
+    still_rect: egui::Rect,
+    #[cfg(test)]
+    stop_rect: egui::Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_viewer_inspector_panel(
+    ui: &mut egui::Ui,
+    panel_side: PanelSide,
+    view: Option<&SessionView>,
+    viewport_width: f32,
+    is_end: bool,
+    audio_state: &OutputState,
+    audio_control: &AudioControl,
+) -> InspectorOutput {
+    let mut pointer_button: Option<RemoteButton> = None;
+    let mut panel_action: Option<PanelAction> = None;
+    #[cfg(test)]
+    let mut up_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut sideload_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut snapshot_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut still_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut stop_rect = egui::Rect::NOTHING;
+
+    let compact = is_compact_width(viewport_width);
+    let panel_w = inspector_width(viewport_width);
+    let pad_x = if compact {
+        theme::SPACE_3
+    } else {
+        theme::SPACE_4
+    };
+    let pad_y = if compact {
+        theme::SPACE_3
+    } else {
+        theme::SPACE_4
+    };
+    let palette = theme::palette_for(ui.ctx());
+    let panel = match panel_side {
+        PanelSide::Left => egui::Panel::left("rv-remote-panel"),
+        PanelSide::Right => egui::Panel::right("rv-remote-panel"),
+        PanelSide::Hidden => unreachable!(),
+    };
+    let enabled = view.is_some() && !is_end;
+    let mac = cfg!(target_os = "macos");
+
+    let _panel_resp = panel
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(panel_w)
+        .frame(egui::Frame::NONE.fill(palette.panel_bg))
+        .show(ui, |ui| {
+            let panel_rect = ui.max_rect();
+            let edge_x = match panel_side {
+                PanelSide::Right => panel_rect.min.x + 0.5,
+                PanelSide::Left => panel_rect.max.x - 0.5,
+                PanelSide::Hidden => unreachable!(),
+            };
+            let edge_x = ui.painter().round_to_pixel_center(edge_x);
+            ui.painter().vline(
+                edge_x,
+                panel_rect.y_range(),
+                egui::Stroke::new(1.0, palette.hairline),
+            );
+
+            let panel_h = ui.available_height();
+            egui::ScrollArea::vertical()
+                .id_salt("rv-remote-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(pad_x as i8, 0))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let content_w = ui.available_width();
+                            let top_y = ui.cursor().top();
+
+                            ui.add_space(pad_y);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().interact_size.y = 18.0;
+                                ui.horizontal(|ui| {
+                                    theme::section_header(ui, "REMOTE");
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            theme::keyboard_hint_icon(ui, HELP_TEXT);
+                                        },
+                                    );
+                                });
+                            });
+                            ui.add_space(theme::SPACE_2);
+
+                            ui.add_enabled_ui(enabled, |ui| {
+                                // Utility row: circular crimson Power on left, Back and Home on right.
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                    let power = draw_remote_key(
+                                        ui,
+                                        view,
+                                        RemoteButton::Power,
+                                        theme::ButtonKind::Danger,
+                                        theme::RADIUS_PILL,
+                                        "",
+                                        egui::vec2(32.0, 32.0),
+                                        Some((Icon::Power, 15.0)),
+                                        mac,
+                                    );
+                                    if power.0 {
+                                        pointer_button = Some(RemoteButton::Power);
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                            let home = draw_remote_key(
+                                                ui,
+                                                view,
+                                                RemoteButton::Home,
+                                                theme::ButtonKind::Secondary,
+                                                theme::RADIUS_CONTROL,
+                                                "",
+                                                egui::vec2(32.0, 32.0),
+                                                Some((Icon::Home, 15.0)),
+                                                mac,
+                                            );
+                                            if home.0 {
+                                                pointer_button = Some(RemoteButton::Home);
+                                            }
+                                            let back_w = if compact { 68.0 } else { 76.0 };
+                                            let back = draw_remote_key(
+                                                ui,
+                                                view,
+                                                RemoteButton::Back,
+                                                theme::ButtonKind::Secondary,
+                                                theme::RADIUS_CONTROL,
+                                                "Back",
+                                                egui::vec2(back_w, 32.0),
+                                                Some((Icon::Back, 14.0)),
+                                                mac,
+                                            );
+                                            if back.0 {
+                                                pointer_button = Some(RemoteButton::Back);
+                                            }
+                                        },
+                                    );
+                                });
+
+                                ui.add_space(theme::SPACE_3);
+
+                                // Centered recessed squircle D-pad well.
+                                let key_size = if compact {
+                                    egui::vec2(38.0, 32.0)
+                                } else {
+                                    egui::vec2(42.0, 36.0)
+                                };
+                                let dpad_gap = if compact { 6.0 } else { theme::SPACE_2 };
+                                let well_pad = if compact {
+                                    theme::SPACE_2
+                                } else {
+                                    theme::SPACE_3
+                                };
+                                let well_w = key_size.x * 3.0 + dpad_gap * 2.0 + well_pad * 2.0;
+                                let side_pad = ((content_w - well_w) * 0.5).max(0.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(side_pad);
+                                    theme::recessed_well_frame(ui.ctx(), well_pad as i8).show(
+                                        ui,
+                                        |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing =
+                                                    egui::vec2(dpad_gap, 0.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(key_size.x + dpad_gap);
+                                                    let (down, _rect) = draw_remote_key(
+                                                        ui,
+                                                        view,
+                                                        RemoteButton::Up,
+                                                        theme::ButtonKind::Secondary,
+                                                        theme::RADIUS_CONTROL,
+                                                        "",
+                                                        key_size,
+                                                        Some((Icon::Up, 15.0)),
+                                                        mac,
+                                                    );
+                                                    #[cfg(test)]
+                                                    {
+                                                        up_rect = _rect;
+                                                    }
+                                                    if down {
+                                                        pointer_button = Some(RemoteButton::Up);
+                                                    }
+                                                });
+                                                ui.add_space(dpad_gap);
+                                                ui.horizontal(|ui| {
+                                                    if draw_remote_key(
+                                                        ui,
+                                                        view,
+                                                        RemoteButton::Left,
+                                                        theme::ButtonKind::Secondary,
+                                                        theme::RADIUS_CONTROL,
+                                                        "",
+                                                        key_size,
+                                                        Some((Icon::Left, 15.0)),
+                                                        mac,
+                                                    )
+                                                    .0
+                                                    {
+                                                        pointer_button = Some(RemoteButton::Left);
+                                                    }
+                                                    if draw_remote_key(
+                                                        ui,
+                                                        view,
+                                                        RemoteButton::Select,
+                                                        theme::ButtonKind::Primary,
+                                                        theme::RADIUS_CONTROL,
+                                                        "OK",
+                                                        key_size,
+                                                        None,
+                                                        mac,
+                                                    )
+                                                    .0
+                                                    {
+                                                        pointer_button = Some(RemoteButton::Select);
+                                                    }
+                                                    if draw_remote_key(
+                                                        ui,
+                                                        view,
+                                                        RemoteButton::Right,
+                                                        theme::ButtonKind::Secondary,
+                                                        theme::RADIUS_CONTROL,
+                                                        "",
+                                                        key_size,
+                                                        Some((Icon::Right, 15.0)),
+                                                        mac,
+                                                    )
+                                                    .0
+                                                    {
+                                                        pointer_button = Some(RemoteButton::Right);
+                                                    }
+                                                });
+                                                ui.add_space(dpad_gap);
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(key_size.x + dpad_gap);
+                                                    if draw_remote_key(
+                                                        ui,
+                                                        view,
+                                                        RemoteButton::Down,
+                                                        theme::ButtonKind::Secondary,
+                                                        theme::RADIUS_CONTROL,
+                                                        "",
+                                                        key_size,
+                                                        Some((Icon::Down, 15.0)),
+                                                        mac,
+                                                    )
+                                                    .0
+                                                    {
+                                                        pointer_button = Some(RemoteButton::Down);
+                                                    }
+                                                });
+                                            });
+                                        },
+                                    );
+                                });
+
+                                ui.add_space(theme::SPACE_3);
+
+                                // Replay / Info, media transport, and volume rows.
+                                let row_h = if compact { 28.0 } else { 30.0 };
+                                if let Some(btn) = draw_remote_icon_row(
+                                    ui,
+                                    view,
+                                    &[RemoteButton::InstantReplay, RemoteButton::Info],
+                                    content_w,
+                                    row_h,
+                                    15.0,
+                                    mac,
+                                ) {
+                                    pointer_button = Some(btn);
+                                }
+                                ui.add_space(theme::SPACE_2);
+                                if let Some(btn) = draw_remote_icon_row(
+                                    ui,
+                                    view,
+                                    &[RemoteButton::Rev, RemoteButton::Play, RemoteButton::Fwd],
+                                    content_w,
+                                    row_h,
+                                    14.0,
+                                    mac,
+                                ) {
+                                    pointer_button = Some(btn);
+                                }
+                                ui.add_space(theme::SPACE_2);
+                                if let Some(btn) = draw_remote_icon_row(
+                                    ui,
+                                    view,
+                                    &[
+                                        RemoteButton::VolumeDown,
+                                        RemoteButton::VolumeMute,
+                                        RemoteButton::VolumeUp,
+                                    ],
+                                    content_w,
+                                    row_h,
+                                    15.0,
+                                    mac,
+                                ) {
+                                    pointer_button = Some(btn);
+                                }
+
+                                // WINDOW AUDIO section.
+                                ui.add_space(theme::SPACE_4);
+                                theme::hairline_separator(ui);
+                                ui.add_space(theme::SPACE_4);
+                                theme::section_header(ui, "WINDOW AUDIO");
+                                ui.add_space(theme::SPACE_2);
+
+                                let muted = audio_control.muted();
+                                let row = sound_row(audio_state, muted);
+                                let mut volume = audio_control.volume();
+                                ui.add_enabled_ui(row.enabled, |ui| {
+                                    let toggle = theme::sound_toggle_button(
+                                        ui, !muted, row.label, content_w,
+                                    )
+                                    .on_hover_text(&row.hint)
+                                    .on_disabled_hover_text(&row.hint);
+                                    if toggle.clicked() {
+                                        audio_control.toggle_muted();
+                                    }
+                                    ui.add_space(theme::SPACE_2);
+                                    ui.horizontal(|ui| {
+                                        let pct_w = 38.0;
+                                        let slider_w =
+                                            (content_w - pct_w - theme::SPACE_2).max(48.0);
+                                        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                        ui.spacing_mut().slider_width = slider_w;
+                                        let slider = theme::volume_slider(ui, &mut volume, 0..=100)
+                                            .on_hover_text(&row.hint)
+                                            .on_disabled_hover_text(&row.hint);
+                                        if slider.changed() {
+                                            audio_control.set_volume(volume);
+                                        }
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(pct_w, 18.0),
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(format!("{volume}%"))
+                                                        .font(egui::FontId::new(
+                                                            theme::FONT_SIZE_MONOSPACE,
+                                                            egui::FontFamily::Monospace,
+                                                        ))
+                                                        .color(palette.text_secondary),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+
+                                // SESSION section.
+                                ui.add_space(theme::SPACE_4);
+                                theme::hairline_separator(ui);
+                                ui.add_space(theme::SPACE_4);
+                                theme::section_header(ui, "SESSION");
+                                ui.add_space(theme::SPACE_2);
+
+                                let half_left = ((content_w - theme::SPACE_2) * 0.5).floor();
+                                let half_right = (content_w - theme::SPACE_2 - half_left).max(48.0);
+                                let pair_icon = if compact { 12.0 } else { 14.0 };
+                                ui.scope(|ui| {
+                                    if compact {
+                                        ui.style_mut().text_styles.insert(
+                                            egui::TextStyle::Button,
+                                            theme::medium_font(12.0),
+                                        );
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                        let sideload = theme::icon_button(
+                                            ui,
+                                            theme::ButtonKind::Secondary,
+                                            panel_action_label(PanelAction::Sideload),
+                                            panel_action_label(PanelAction::Sideload),
+                                            egui::vec2(half_left, theme::CONTROL_HEIGHT),
+                                            pair_icon,
+                                            |painter, rect, color| {
+                                                icons::paint_icon(
+                                                    painter,
+                                                    rect,
+                                                    Icon::Sideload,
+                                                    color,
+                                                );
+                                            },
+                                        );
+                                        #[cfg(test)]
+                                        {
+                                            sideload_rect = sideload.rect;
+                                        }
+                                        if sideload.clicked() {
+                                            panel_action = Some(PanelAction::Sideload);
+                                        }
+                                        let snapshot = theme::icon_button(
+                                            ui,
+                                            theme::ButtonKind::Secondary,
+                                            panel_action_label(PanelAction::Snapshot),
+                                            panel_action_label(PanelAction::Snapshot),
+                                            egui::vec2(half_right, theme::CONTROL_HEIGHT),
+                                            pair_icon,
+                                            |painter, rect, color| {
+                                                icons::paint_icon(
+                                                    painter,
+                                                    rect,
+                                                    Icon::Snapshot,
+                                                    color,
+                                                );
+                                            },
+                                        );
+                                        #[cfg(test)]
+                                        {
+                                            snapshot_rect = snapshot.rect;
+                                        }
+                                        if snapshot.clicked() {
+                                            panel_action = Some(PanelAction::Snapshot);
+                                        }
+                                    });
+                                });
+                                ui.add_space(theme::SPACE_2);
+                                let still = theme::icon_button(
+                                    ui,
+                                    theme::ButtonKind::Secondary,
+                                    panel_action_label(PanelAction::Still),
+                                    panel_action_label(PanelAction::Still),
+                                    egui::vec2(content_w, theme::CONTROL_HEIGHT),
+                                    14.0,
+                                    |painter, rect, color| {
+                                        icons::paint_icon(painter, rect, Icon::Still, color);
+                                    },
+                                );
+                                #[cfg(test)]
+                                {
+                                    still_rect = still.rect;
+                                }
+                                if still.clicked() {
+                                    panel_action = Some(PanelAction::Still);
+                                }
+
+                                // Put the crimson Stop button at the bottom when tall, or scroll it below Still at 640x400.
+                                let used_h = ui.cursor().top() - top_y;
+                                let stop_h = 34.0;
+                                let footer_h = 1.0 + theme::SPACE_3 + stop_h + pad_y;
+                                let flex_gap =
+                                    (panel_h - used_h - footer_h - 1.0).max(theme::SPACE_4);
+                                ui.add_space(flex_gap);
+                                theme::hairline_separator(ui);
+                                ui.add_space(theme::SPACE_3);
+                                let stop = theme::icon_button(
+                                    ui,
+                                    theme::ButtonKind::Danger,
+                                    panel_action_label(PanelAction::Stop),
+                                    panel_action_label(PanelAction::Stop),
+                                    egui::vec2(content_w, stop_h),
+                                    12.0,
+                                    |painter, rect, color| {
+                                        icons::paint_icon(painter, rect, Icon::Stop, color);
+                                    },
+                                );
+                                #[cfg(test)]
+                                {
+                                    stop_rect = stop.rect;
+                                }
+                                if stop.clicked() {
+                                    panel_action = Some(PanelAction::Stop);
+                                }
+                                ui.add_space(pad_y);
+                            });
+                        });
+                });
+        });
+
+    InspectorOutput {
+        pointer_button,
+        panel_action,
+        #[cfg(test)]
+        panel_rect: _panel_resp.response.rect,
+        #[cfg(test)]
+        up_rect,
+        #[cfg(test)]
+        sideload_rect,
+        #[cfg(test)]
+        snapshot_rect,
+        #[cfg(test)]
+        still_rect,
+        #[cfg(test)]
+        stop_rect,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_key(
+    ui: &mut egui::Ui,
+    view: Option<&SessionView>,
+    button: RemoteButton,
+    kind: theme::ButtonKind,
+    corner_radius: u8,
+    label: &str,
+    size: egui::Vec2,
+    icon: Option<(Icon, f32)>,
+    mac: bool,
+) -> (bool, egui::Rect) {
+    let held = view.is_some_and(|item| {
+        let name = button.key_name();
+        item.held_keys.iter().any(|held_key| held_key == name)
+    });
+    let hint = button.hint(mac);
+    let response = theme::remote_key_button(
+        ui,
+        theme::RemoteKeyStyle {
+            kind,
+            corner_radius,
+            label,
+            accessible_label: button.label(),
+            size,
+            icon,
+            held,
+        },
+    )
+    .on_hover_text(&hint)
+    .on_disabled_hover_text(hint);
+    (
+        ui.is_enabled() && response.is_pointer_button_down_on(),
+        response.rect,
+    )
+}
+
+fn draw_remote_icon_row(
+    ui: &mut egui::Ui,
+    view: Option<&SessionView>,
+    buttons: &[RemoteButton],
+    row_width: f32,
+    height: f32,
+    icon_size: f32,
+    mac: bool,
+) -> Option<RemoteButton> {
+    if buttons.is_empty() {
+        return None;
+    }
+    let gap = theme::SPACE_2;
+    let count = buttons.len();
+    let total_gap = gap * (count.saturating_sub(1) as f32);
+    let col_w = ((row_width - total_gap) / count as f32).floor().max(24.0);
+    let mut pressed = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (index, &button) in buttons.iter().enumerate() {
+            let width = if index + 1 == count {
+                (row_width - total_gap - col_w * (index as f32)).max(24.0)
+            } else {
+                col_w
+            };
+            if draw_remote_key(
+                ui,
+                view,
+                button,
+                theme::ButtonKind::Secondary,
+                theme::RADIUS_CONTROL,
+                "",
+                egui::vec2(width, height),
+                Some((Icon::from_remote_button(button), icon_size)),
+                mac,
+            )
+            .0
+            {
+                pressed = Some(button);
+            }
+        }
+    });
+    pressed
+}
+
 fn build_session_options(
     defaults: &SessionOptions,
     device: String,
@@ -1769,5 +2314,280 @@ mod tests {
             window_title(Some("test-device")),
             "Roku Vision - test-device"
         );
+    }
+
+    #[test]
+    fn viewer_inspector_keeps_exact_panel_width_scrolls_and_holds_keys() {
+        use eframe::egui::{self, RawInput, Rect, pos2, vec2};
+        use rv_engine::{RunClassView, SessionState, SessionView, VideoState};
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+
+        let view = SessionView {
+            device_id: 7,
+            device_name: String::from("qa-player"),
+            run_id: Some(42),
+            class: Some(RunClassView::Owned),
+            attached: false,
+            keep_running: false,
+            state: SessionState::Ready,
+            video: VideoState::Live {
+                transport: String::from("udp"),
+            },
+            max_runtime_secs: Some(3_600),
+            runtime_secs: Some(60),
+            remaining_secs: Some(3_540),
+            cost_usd: Some(0.01),
+            idle_stop_secs: None,
+            idle_secs: 0,
+            held_keys: vec![String::from("Up")],
+            first_actions: Vec::new(),
+            notices: Vec::new(),
+        };
+        let audio_state = crate::audio::OutputState::Playing {
+            host: String::from("CoreAudio"),
+            device: String::from("Default"),
+            rate: 48_000,
+            channels: 2,
+            format: String::from("f32"),
+        };
+        let audio_control = crate::audio::AudioControl::new(false);
+
+        for pref in [
+            crate::theme::ThemePreference::Dark,
+            crate::theme::ThemePreference::Light,
+        ] {
+            pref.apply(&ctx);
+            for side in [
+                crate::layout::PanelSide::Right,
+                crate::layout::PanelSide::Left,
+            ] {
+                for (win_w, win_h, expected_panel_w) in [
+                    (1508.0_f32, 748.0_f32, 228.0_f32),
+                    (640.0, 400.0, 200.0),
+                    (1508.0, 748.0, 228.0),
+                ] {
+                    let raw = RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(win_w, win_h))),
+                        ..RawInput::default()
+                    };
+                    let mut last_out = None;
+                    let mut last_central_rect = Rect::NOTHING;
+                    for _ in 0..4 {
+                        let mut out = ctx.run_ui(raw.clone(), |ui| {
+                            let viewport_width = ui.max_rect().width();
+                            let palette = crate::theme::palette_for(ui.ctx());
+                            egui::Panel::bottom("rv-status-bar")
+                                .resizable(false)
+                                .show_separator_line(false)
+                                .exact_size(crate::layout::STATUS_HEIGHT)
+                                .frame(egui::Frame::NONE.fill(palette.panel_bg))
+                                .show(ui, |_ui| {});
+                            last_out = Some(super::draw_viewer_inspector_panel(
+                                ui,
+                                side,
+                                Some(&view),
+                                viewport_width,
+                                false,
+                                &audio_state,
+                                &audio_control,
+                            ));
+                            let central = egui::CentralPanel::default()
+                                .frame(egui::Frame::NONE.fill(palette.video_backdrop))
+                                .show(ui, |ui| ui.available_rect_before_wrap());
+                            last_central_rect = central.inner;
+                        });
+                        out.textures_delta.clear();
+                    }
+                    let insp = last_out.expect("inspector output must exist");
+                    assert!(
+                        (insp.panel_rect.width() - expected_panel_w).abs() < 1.5,
+                        "pref={pref:?} side={side:?} panel rect {:?} width != {expected_panel_w}",
+                        insp.panel_rect
+                    );
+                    match side {
+                        crate::layout::PanelSide::Right => assert!(
+                            (insp.panel_rect.max.x - win_w).abs() < 1.5,
+                            "right panel rect {:?} must stay pinned at {win_w}",
+                            insp.panel_rect
+                        ),
+                        crate::layout::PanelSide::Left => assert!(
+                            insp.panel_rect.min.x.abs() < 1.5,
+                            "left panel rect {:?} must stay pinned at 0",
+                            insp.panel_rect
+                        ),
+                        crate::layout::PanelSide::Hidden => unreachable!(),
+                    }
+                    assert!(
+                        (last_central_rect.width() - (win_w - expected_panel_w)).abs() < 1.5,
+                        "side={side:?} central rect {last_central_rect:?} must match {}",
+                        win_w - expected_panel_w
+                    );
+                    assert!(
+                        insp.snapshot_rect.max.x <= insp.panel_rect.max.x + 0.5,
+                        "Snapshot {:?} must stay inside panel {:?}",
+                        insp.snapshot_rect,
+                        insp.panel_rect
+                    );
+                    assert!(
+                        insp.sideload_rect.max.x <= insp.snapshot_rect.min.x + 0.5,
+                        "Sideload {:?} must not overlap Snapshot {:?}",
+                        insp.sideload_rect,
+                        insp.snapshot_rect
+                    );
+                }
+            }
+        }
+
+        // Scroll to the bottom at 640x400 with a fixed scrollbar. All four session buttons must fit.
+        let scroll_ctx = egui::Context::default();
+        crate::fonts::install(&scroll_ctx);
+        crate::theme::install(&scroll_ctx);
+        scroll_ctx.all_styles_mut(|style| {
+            style.spacing.scroll.floating = false;
+        });
+        let compact_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0));
+        let mut up_center = pos2(0.0, 0.0);
+        let mut panel_center = pos2(0.0, 0.0);
+        for _ in 0..3 {
+            let mut out = scroll_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(compact_rect),
+                    ..RawInput::default()
+                },
+                |ui| {
+                    egui::Panel::bottom("rv-status-bar")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .exact_size(crate::layout::STATUS_HEIGHT)
+                        .show(ui, |_ui| {});
+                    let insp = super::draw_viewer_inspector_panel(
+                        ui,
+                        crate::layout::PanelSide::Right,
+                        Some(&view),
+                        640.0,
+                        false,
+                        &audio_state,
+                        &audio_control,
+                    );
+                    up_center = insp.up_rect.center();
+                    panel_center = insp.panel_rect.center();
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        // A pointer press on Up inside ScrollArea reports RemoteButton::Up.
+        let mut held_button = None;
+        let mut out = scroll_ctx.run_ui(
+            RawInput {
+                screen_rect: Some(compact_rect),
+                events: vec![
+                    egui::Event::PointerMoved(up_center),
+                    egui::Event::PointerButton {
+                        pos: up_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            },
+            |ui| {
+                egui::Panel::bottom("rv-status-bar")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .exact_size(crate::layout::STATUS_HEIGHT)
+                    .show(ui, |_ui| {});
+                let insp = super::draw_viewer_inspector_panel(
+                    ui,
+                    crate::layout::PanelSide::Right,
+                    Some(&view),
+                    640.0,
+                    false,
+                    &audio_state,
+                    &audio_control,
+                );
+                held_button = insp.pointer_button;
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            held_button,
+            Some(crate::panel::RemoteButton::Up),
+            "holding Up inside ScrollArea must report RemoteButton::Up"
+        );
+
+        // Release pointer, then wheel-scroll to the bottom of the inspector.
+        let mut scrolled_out = None;
+        for step in 0..6 {
+            let events = if step == 0 {
+                vec![
+                    egui::Event::PointerMoved(panel_center),
+                    egui::Event::PointerButton {
+                        pos: up_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                vec![
+                    egui::Event::PointerMoved(panel_center),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -240.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let mut out = scroll_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(compact_rect),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    egui::Panel::bottom("rv-status-bar")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .exact_size(crate::layout::STATUS_HEIGHT)
+                        .show(ui, |_ui| {});
+                    scrolled_out = Some(super::draw_viewer_inspector_panel(
+                        ui,
+                        crate::layout::PanelSide::Right,
+                        Some(&view),
+                        640.0,
+                        false,
+                        &audio_state,
+                        &audio_control,
+                    ));
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let bottom = scrolled_out.expect("scrolled inspector output must exist");
+        for (name, rect) in [
+            ("Sideload", bottom.sideload_rect),
+            ("Snapshot", bottom.snapshot_rect),
+            ("Still", bottom.still_rect),
+            ("Stop", bottom.stop_rect),
+        ] {
+            assert!(
+                rect.min.y >= bottom.panel_rect.min.y - 1.0
+                    && rect.max.y <= bottom.panel_rect.max.y + 1.0,
+                "{name} rect {rect:?} must scroll inside panel {:?}",
+                bottom.panel_rect
+            );
+            assert!(
+                rect.max.x <= bottom.panel_rect.max.x + 0.5,
+                "{name} rect {rect:?} must not overflow non-floating panel {:?}",
+                bottom.panel_rect
+            );
+        }
     }
 }

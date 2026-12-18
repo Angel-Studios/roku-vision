@@ -61,7 +61,11 @@ impl FromStr for PanelSide {
 }
 
 /// The default width of the remote panel in logical points.
-pub const PANEL_WIDTH: f32 = 200.0;
+pub const PANEL_WIDTH: f32 = 228.0;
+/// The compact width of the remote panel below [`COMPACT_WIDTH_THRESHOLD`].
+pub const PANEL_WIDTH_COMPACT: f32 = 200.0;
+/// The window width breakpoint in logical points between compact and comfortable layouts.
+pub const COMPACT_WIDTH_THRESHOLD: f32 = 900.0;
 /// The height of the status line in logical points.
 pub const STATUS_HEIGHT: f32 = 28.0;
 /// The default size of the video area in logical points.
@@ -144,6 +148,20 @@ pub fn parse_position(text: &str) -> Result<[f32; 2], String> {
         .parse::<i32>()
         .map_err(|_| POSITION_FORM_ERROR.to_owned())?;
     Ok([x as f32, y as f32])
+}
+
+/// Return `true` when `viewport_width` uses the compact layout tier.
+pub fn is_compact_width(viewport_width: f32) -> bool {
+    viewport_width.is_finite() && viewport_width < COMPACT_WIDTH_THRESHOLD
+}
+
+/// Return the remote panel width for `viewport_width` in logical points.
+pub fn inspector_width(viewport_width: f32) -> f32 {
+    if is_compact_width(viewport_width) {
+        PANEL_WIDTH_COMPACT
+    } else {
+        PANEL_WIDTH
+    }
 }
 
 /// Return the default inner size for `VIDEO_DEFAULT`, the panel, and the status line.
@@ -275,8 +293,24 @@ mod tests {
 
     #[test]
     fn default_window_size_values() {
-        assert_eq!(default_window_size(PanelSide::Right), [1480.0, 748.0]);
-        assert_eq!(default_window_size(PanelSide::Left), [1480.0, 748.0]);
+        assert_eq!(default_window_size(PanelSide::Right), [1508.0, 748.0]);
+        assert_eq!(default_window_size(PanelSide::Left), [1508.0, 748.0]);
         assert_eq!(default_window_size(PanelSide::Hidden), [1280.0, 748.0]);
+    }
+
+    #[test]
+    fn responsive_inspector_width_follows_breakpoint() {
+        assert!(is_compact_width(640.0));
+        assert!(is_compact_width(899.5));
+        assert!(!is_compact_width(900.0));
+        assert!(!is_compact_width(1508.0));
+        assert!(!is_compact_width(f32::NAN));
+        assert!(!is_compact_width(f32::INFINITY));
+
+        assert_eq!(inspector_width(640.0), PANEL_WIDTH_COMPACT);
+        assert_eq!(inspector_width(899.0), PANEL_WIDTH_COMPACT);
+        assert_eq!(inspector_width(900.0), PANEL_WIDTH);
+        assert_eq!(inspector_width(1508.0), PANEL_WIDTH);
+        assert_eq!(inspector_width(f32::NAN), PANEL_WIDTH);
     }
 }

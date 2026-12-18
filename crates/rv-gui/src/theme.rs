@@ -1,5 +1,6 @@
 //! Dual Dark and Light theme tokens, `egui::Style` setup, and reusable widget helpers.
 
+use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
 
 use eframe::egui::emath::GuiRounding as _;
@@ -72,6 +73,9 @@ const PILL_DOT_GAP: f32 = 6.0;
 const CHIP_PAD_X: f32 = 6.0;
 const CHIP_PAD_Y: f32 = 2.0;
 const FOCUS_STROKE_WIDTH: f32 = 1.5;
+const HELD_RIM_WIDTH: f32 = 1.5;
+const SOUND_BUTTON_HEIGHT: f32 = 34.0;
+const SOUND_DOT_RADIUS: f32 = 3.5;
 
 static SUBHEADING_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(TEXT_STYLE_SUBHEADING));
 
@@ -572,6 +576,7 @@ pub fn install(ctx: &egui::Context) {
 pub fn accent_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
     let p = palette_for(ui.ctx());
     ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
         let visuals = ui.visuals_mut();
         let is_dark = visuals.dark_mode;
         visuals.slider_trailing_fill = true;
@@ -587,18 +592,55 @@ pub fn accent_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
         let rail_bg = if is_dark {
             p.key_hover
         } else {
-            p.recessed_well
+            p.hairline_solid
         };
-        let active_handle_fill = if is_dark { p.text_primary } else { p.card_bg };
+        let handle_fill = if is_dark { p.text_primary } else { p.card_bg };
+        visuals.widgets.noninteractive.bg_fill = handle_fill;
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.5, accent_fill);
         visuals.widgets.inactive.bg_fill = rail_bg;
-        visuals.widgets.hovered.bg_fill = active_handle_fill;
-        visuals.widgets.active.bg_fill = active_handle_fill;
+        visuals.widgets.hovered.bg_fill = handle_fill;
+        visuals.widgets.active.bg_fill = handle_fill;
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.5, accent_fill);
         visuals.widgets.hovered.fg_stroke = Stroke::new(2.0, accent_fill);
         visuals.widgets.active.fg_stroke = Stroke::new(2.0, accent_fill);
         ui.add(slider)
     })
     .inner
+}
+
+/// Draw a horizontal Signal Teal volume slider with a solid circular handle.
+pub fn volume_slider(ui: &mut Ui, value: &mut u8, range: RangeInclusive<u8>) -> Response {
+    let response = accent_slider(
+        ui,
+        egui::Slider::new(value, range.clone()).show_value(false),
+    );
+    let resting = ui.is_enabled()
+        && !response.hovered()
+        && !response.is_pointer_button_down_on()
+        && !response.has_focus()
+        && !response.highlighted();
+    if resting && ui.is_rect_visible(response.rect) {
+        let p = palette_for(ui.ctx());
+        let is_dark = ui.visuals().dark_mode;
+        let accent_fill = if is_dark { p.accent_text } else { p.primary };
+        let handle_fill = if is_dark { p.text_primary } else { p.card_bg };
+        let radius = response.rect.height() / 2.5;
+        let start = f32::from(*range.start());
+        let end = f32::from(*range.end());
+        let span = end - start;
+        let normalized = if span.abs() <= f32::EPSILON {
+            0.5
+        } else {
+            ((f32::from(*value) - start) / span).clamp(0.0, 1.0)
+        };
+        let left = response.rect.left() + radius;
+        let right = response.rect.right() - radius;
+        let center_x = egui::lerp(left..=right, normalized);
+        let center = pos2(center_x, response.rect.center().y);
+        ui.painter()
+            .circle(center, radius, handle_fill, Stroke::new(1.5, accent_fill));
+    }
+    response
 }
 
 /// Blend `off` and `on` with a smooth transition.
@@ -721,32 +763,45 @@ fn paint_styled_button(
     colors: ButtonColors,
     leading_icon: Option<(f32, IconPainter<'_>)>,
 ) -> Response {
-    let font_id = TextStyle::Button.resolve(ui.style());
-    let galley = if label.is_empty() {
+    let requested_w = sanitize_dim(min_size.x);
+    let mut font_id = TextStyle::Button.resolve(ui.style());
+    let mut galley = if label.is_empty() {
         None
     } else {
         Some(
             ui.painter()
-                .layout_no_wrap(label.to_owned(), font_id, colors.text),
+                .layout_no_wrap(label.to_owned(), font_id.clone(), colors.text),
         )
     };
 
-    let text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
-    let icon_width = leading_icon.map_or(0.0, |(size, _)| sanitize_dim(size));
-    let icon_gap = if icon_width > 0.0 && galley.is_some() {
+    let mut icon_width = leading_icon.map_or(0.0, |(size, _)| sanitize_dim(size));
+    let mut icon_gap = if icon_width > 0.0 && galley.is_some() {
         SPACE_1
     } else {
         0.0
     };
-    let content_w = icon_width + icon_gap + text_size.x;
-    let content_h = text_size.y.max(icon_width);
-    let pad_x = if galley.is_some() {
+    let mut pad_x = if galley.is_some() && requested_w == 0.0 {
         BUTTON_PAD_X
     } else {
         SPACE_1
     };
+    let mut text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
+    let mut content_w = icon_width + icon_gap + text_size.x;
+    if requested_w > 0.0 && galley.is_some() && content_w + pad_x * 2.0 > requested_w {
+        font_id.size = font_id.size.min(12.0);
+        galley = Some(
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font_id, colors.text),
+        );
+        icon_width = icon_width.min(12.0);
+        icon_gap = if icon_width > 0.0 { 3.0 } else { 0.0 };
+        pad_x = 3.0;
+        text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
+        content_w = icon_width + icon_gap + text_size.x;
+    }
+    let content_h = text_size.y.max(icon_width);
     let desired = vec2(
-        (content_w + pad_x * 2.0).max(sanitize_dim(min_size.x)),
+        (content_w + pad_x * 2.0).max(requested_w),
         (content_h + BUTTON_PAD_Y * 2.0).max(sanitize_dim(min_size.y)),
     );
 
@@ -1024,6 +1079,290 @@ pub fn chip_badge(ui: &mut Ui, text: &str, monospace: bool) -> Response {
 
     response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
     response
+}
+
+/// Configuration for [`remote_key_button`].
+#[derive(Debug, Clone, Copy)]
+pub struct RemoteKeyStyle<'a> {
+    /// Visual style of the key (`Primary` for `OK`, `Danger` for `Power`, `Secondary` for other keys).
+    pub kind: ButtonKind,
+    /// Corner radius in logical points (`RADIUS_PILL` for circular `Power`, `RADIUS_CONTROL` for other keys).
+    pub corner_radius: u8,
+    /// Optional visible text label (`"OK"`, `"Back"`, or empty for an icon-only key).
+    pub label: &'a str,
+    /// Accessible button name for tests and assistive tools.
+    pub accessible_label: &'a str,
+    /// Target button size in logical points.
+    pub size: Vec2,
+    /// Optional vector icon and square side in logical points.
+    pub icon: Option<(Icon, f32)>,
+    /// `true` when the session holds this key down (`SessionView::held_keys`).
+    pub held: bool,
+}
+
+/// Draw one tactile remote button with optional vector icon and held-key teal rim.
+pub fn remote_key_button(ui: &mut Ui, style: RemoteKeyStyle<'_>) -> Response {
+    let p = palette_for(ui.ctx());
+    let colors = style.kind.colors(p);
+    let desired = vec2(sanitize_dim(style.size.x), sanitize_dim(style.size.y));
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let held_t = ui
+            .ctx()
+            .animate_bool_responsive(response.id.with("held"), enabled && style.held);
+        let base_fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("fill"),
+            hovered,
+            pressed,
+            colors.fill_rest,
+            colors.fill_hover,
+            colors.fill_press,
+        );
+        let base_stroke_color = animate_hover_press(
+            ui.ctx(),
+            response.id.with("stroke"),
+            hovered,
+            pressed,
+            colors.stroke_rest.color,
+            colors.stroke_hover.color,
+            colors.stroke_press.color,
+        );
+        let base_stroke_width = if pressed {
+            colors.stroke_press.width
+        } else if hovered {
+            colors.stroke_hover.width
+        } else {
+            colors.stroke_rest.width
+        };
+
+        let (fill, stroke, fg, outer_rim) = match style.kind {
+            ButtonKind::Primary => {
+                let fill = base_fill.lerp_to_gamma(p.primary_press, held_t);
+                let rim = (held_t > 0.01).then(|| {
+                    Stroke::new(
+                        HELD_RIM_WIDTH,
+                        Color32::TRANSPARENT.lerp_to_gamma(p.accent_text, held_t),
+                    )
+                });
+                (fill, Stroke::NONE, colors.text, rim)
+            }
+            ButtonKind::Secondary => {
+                let fill = base_fill.lerp_to_gamma(p.accent_fill, held_t);
+                let stroke_color = base_stroke_color.lerp_to_gamma(p.accent_text, held_t);
+                let stroke_width =
+                    base_stroke_width + (HELD_RIM_WIDTH - base_stroke_width) * held_t;
+                let stroke = if held_t > 0.01 {
+                    Stroke::new(stroke_width, stroke_color)
+                } else if response.has_focus() && enabled {
+                    Stroke::new(FOCUS_STROKE_WIDTH, colors.focus_ring)
+                } else {
+                    Stroke::new(base_stroke_width, base_stroke_color)
+                };
+                let fg = colors.text.lerp_to_gamma(p.accent_text, held_t);
+                (fill, stroke, fg, None)
+            }
+            ButtonKind::Danger | ButtonKind::OutlineAccent => {
+                let stroke_color = base_stroke_color.lerp_to_gamma(p.accent_text, held_t);
+                let stroke_width =
+                    base_stroke_width + (HELD_RIM_WIDTH - base_stroke_width) * held_t;
+                let stroke = if held_t > 0.01 {
+                    Stroke::new(stroke_width, stroke_color)
+                } else if response.has_focus() && enabled {
+                    Stroke::new(FOCUS_STROKE_WIDTH, colors.focus_ring)
+                } else {
+                    Stroke::new(base_stroke_width, base_stroke_color)
+                };
+                (base_fill, stroke, colors.text, None)
+            }
+        };
+
+        let corner = CornerRadius::same(style.corner_radius);
+        let painter = ui.painter();
+        painter.rect(rect, corner, fill, stroke, StrokeKind::Inside);
+
+        if let Some(rim_stroke) = outer_rim {
+            painter.rect_stroke(rect, corner, rim_stroke, StrokeKind::Outside);
+        } else if response.has_focus() && enabled && style.kind == ButtonKind::Primary {
+            let inset_rect = rect.shrink(2.0);
+            if inset_rect.is_positive() {
+                painter.rect_stroke(
+                    inset_rect,
+                    CornerRadius::same(style.corner_radius.saturating_sub(2)),
+                    Stroke::new(FOCUS_STROKE_WIDTH, colors.focus_ring),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+
+        let font_id = TextStyle::Button.resolve(ui.style());
+        let galley = if style.label.is_empty() {
+            None
+        } else {
+            Some(painter.layout_no_wrap(style.label.to_owned(), font_id, fg))
+        };
+        let text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
+        let icon_w = style.icon.map_or(0.0, |(_, side)| sanitize_dim(side));
+        let gap = if icon_w > 0.0 && galley.is_some() {
+            SPACE_1
+        } else {
+            0.0
+        };
+        let content_w = icon_w + gap + text_size.x;
+        let start_x = rect.center().x - content_w * 0.5;
+
+        if let Some((icon, _)) = style.icon
+            && icon_w > 0.0
+        {
+            let icon_rect = Rect::from_center_size(
+                pos2(start_x + icon_w * 0.5, rect.center().y),
+                Vec2::splat(icon_w),
+            );
+            icons::paint_icon(painter, icon_rect, icon, fg);
+        }
+        if let Some(galley) = galley {
+            let text_pos = pos2(
+                start_x + icon_w + gap,
+                rect.center().y - galley.size().y * 0.5,
+            )
+            .round_to_pixels(painter.pixels_per_point());
+            painter.galley(text_pos, galley, fg);
+        }
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, style.accessible_label));
+    response
+}
+
+/// Draw the full-width `WINDOW AUDIO` toggle button with a left speaker icon and right dot.
+pub fn sound_toggle_button(ui: &mut Ui, on: bool, label: &str, width: f32) -> Response {
+    let p = palette_for(ui.ctx());
+    let desired = vec2(sanitize_dim(width).max(100.0), SOUND_BUTTON_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let on_t = ui
+            .ctx()
+            .animate_bool_responsive(response.id.with("sound_on"), on);
+        let on_hover = p.accent_fill.lerp_to_gamma(p.accent_press_fill, 0.5);
+        let off_fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("off_fill"),
+            hovered,
+            pressed,
+            p.key_fill,
+            p.key_hover,
+            p.key_press,
+        );
+        let on_fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("on_fill"),
+            hovered,
+            pressed,
+            p.accent_fill,
+            on_hover,
+            p.accent_press_fill,
+        );
+        let fill = off_fill.lerp_to_gamma(on_fill, on_t);
+
+        let off_border = animate_hover_press(
+            ui.ctx(),
+            response.id.with("off_border"),
+            hovered,
+            pressed,
+            p.hairline_solid,
+            p.border_hover,
+            p.accent_border,
+        );
+        let border_color = off_border.lerp_to_gamma(p.accent_border, on_t);
+        let stroke = if response.has_focus() && enabled {
+            Stroke::new(FOCUS_STROKE_WIDTH, p.accent_text)
+        } else {
+            Stroke::new(1.0, border_color)
+        };
+        let fg = p.text_primary.lerp_to_gamma(p.accent_text, on_t);
+
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+
+        let icon_side = 15.0;
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.min.x + SPACE_3 + icon_side * 0.5, rect.center().y),
+            Vec2::splat(icon_side),
+        );
+        let icon = if on { Icon::SoundOn } else { Icon::SoundOff };
+        icons::paint_icon(painter, icon_rect, icon, fg);
+
+        let font_id = TextStyle::Button.resolve(ui.style());
+        let galley = painter.layout_no_wrap(label.to_owned(), font_id, fg);
+        let text_pos = pos2(
+            icon_rect.max.x + SPACE_2,
+            rect.center().y - galley.size().y * 0.5,
+        )
+        .round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, fg);
+
+        if on_t > 0.01 {
+            let dot_color = p.accent_text.linear_multiply(on_t);
+            let dot_center = pos2(rect.max.x - SPACE_3 - SOUND_DOT_RADIUS, rect.center().y);
+            icons::paint_status_dot(painter, dot_center, SOUND_DOT_RADIUS, dot_color);
+        }
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    response
+}
+
+/// Draw the quiet keyboard hint icon in the `REMOTE` section header.
+pub fn keyboard_hint_icon(ui: &mut Ui, tooltip: &str) -> Response {
+    let p = palette_for(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let color = animate_color(
+            ui.ctx(),
+            response.id.with("kbd"),
+            response.hovered(),
+            p.text_muted,
+            p.text_primary,
+        );
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
+        icons::paint_icon(ui.painter(), icon_rect, Icon::Keyboard, color);
+    }
+    response
+        .widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), "Keyboard shortcuts"));
+    response.on_hover_text(tooltip)
+}
+
+/// Return a recessed container [`Frame`] for the squircle D-pad well (`10 pt` radius).
+pub fn recessed_well_frame(ctx: &egui::Context, padding: i8) -> Frame {
+    let p = palette_for(ctx);
+    Frame::NONE
+        .fill(p.recessed_well)
+        .stroke(Stroke::new(1.0, p.hairline))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(Margin::same(padding))
+        .shadow(Shadow::NONE)
 }
 
 /// Return a single-elevation card [`Frame`] with a 1 px hairline border.
@@ -1948,5 +2287,154 @@ mod tests {
             last_sep_width > 0.0 && last_sep_width <= last_modal_width,
             "separator width {last_sep_width} must fill the modal inner width {last_modal_width}"
         );
+    }
+
+    #[test]
+    fn viewer_inspector_primitives_render_and_fit_compact_width() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            pref.apply(&ctx);
+            let p = palette(ctx.theme());
+            let mut held_rim_found = false;
+            let mut ok_rim_found = false;
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let hint = keyboard_hint_icon(ui, "Keys help");
+                    assert_eq!(hint.rect.size(), vec2(20.0, 18.0));
+
+                    let up = remote_key_button(
+                        ui,
+                        RemoteKeyStyle {
+                            kind: ButtonKind::Secondary,
+                            corner_radius: RADIUS_CONTROL,
+                            label: "",
+                            accessible_label: "^",
+                            size: vec2(42.0, 36.0),
+                            icon: Some((Icon::Up, 15.0)),
+                            held: true,
+                        },
+                    );
+                    assert_eq!(up.rect.size(), vec2(42.0, 36.0));
+
+                    let ok = remote_key_button(
+                        ui,
+                        RemoteKeyStyle {
+                            kind: ButtonKind::Primary,
+                            corner_radius: RADIUS_CONTROL,
+                            label: "OK",
+                            accessible_label: "OK",
+                            size: vec2(42.0, 36.0),
+                            icon: None,
+                            held: true,
+                        },
+                    );
+                    assert_eq!(ok.rect.size(), vec2(42.0, 36.0));
+
+                    let power = remote_key_button(
+                        ui,
+                        RemoteKeyStyle {
+                            kind: ButtonKind::Danger,
+                            corner_radius: RADIUS_PILL,
+                            label: "",
+                            accessible_label: "Power",
+                            size: vec2(32.0, 32.0),
+                            icon: Some((Icon::Power, 15.0)),
+                            held: false,
+                        },
+                    );
+                    assert_eq!(power.rect.size(), vec2(32.0, 32.0));
+
+                    recessed_well_frame(ui.ctx(), SPACE_3 as i8).show(ui, |ui| {
+                        let on_btn = sound_toggle_button(ui, true, "Sound on", 176.0);
+                        assert_eq!(on_btn.rect.size(), vec2(176.0, SOUND_BUTTON_HEIGHT));
+                        let off_btn = sound_toggle_button(ui, false, "Sound off", 176.0);
+                        assert_eq!(off_btn.rect.size(), vec2(176.0, SOUND_BUTTON_HEIGHT));
+                    });
+
+                    // Two session buttons with an 8 pt gap must fit both 176 pt and 164 pt compact widths.
+                    for half in [84.0_f32, 78.0] {
+                        let sideload = icon_button(
+                            ui,
+                            ButtonKind::Secondary,
+                            "Sideload",
+                            "Sideload",
+                            vec2(half, CONTROL_HEIGHT),
+                            14.0,
+                            |painter, rect, color| {
+                                icons::paint_icon(painter, rect, Icon::Sideload, color)
+                            },
+                        );
+                        let snapshot = icon_button(
+                            ui,
+                            ButtonKind::Secondary,
+                            "Snapshot",
+                            "Snapshot",
+                            vec2(half, CONTROL_HEIGHT),
+                            14.0,
+                            |painter, rect, color| {
+                                icons::paint_icon(painter, rect, Icon::Snapshot, color)
+                            },
+                        );
+                        assert!(
+                            sideload.rect.width() <= half,
+                            "Sideload width {} exceeded compact column {half}",
+                            sideload.rect.width()
+                        );
+                        assert!(
+                            snapshot.rect.width() <= half,
+                            "Snapshot width {} exceeded compact column {half}",
+                            snapshot.rect.width()
+                        );
+                    }
+
+                    let mut vol = 75_u8;
+                    ui.spacing_mut().slider_width = 140.0;
+                    let slider = volume_slider(ui, &mut vol, 0..=100);
+                    assert!(slider.rect.width() > 0.0 && slider.rect.height() <= 20.0);
+                });
+            });
+            let expected_handle_fill = if ctx.theme() == Theme::Dark {
+                p.text_primary
+            } else {
+                p.card_bg
+            };
+            let expected_handle_accent = if ctx.theme() == Theme::Dark {
+                p.accent_text
+            } else {
+                p.primary
+            };
+            let mut solid_resting_knob = false;
+            for clipped in &out.shapes {
+                if let egui::Shape::Rect(rect_shape) = &clipped.shape
+                    && rect_shape.stroke == Stroke::new(HELD_RIM_WIDTH, p.accent_text)
+                {
+                    if rect_shape.fill == Color32::TRANSPARENT {
+                        ok_rim_found = true;
+                    } else {
+                        held_rim_found = true;
+                    }
+                }
+                if let egui::Shape::Circle(circle) = &clipped.shape
+                    && circle.fill == expected_handle_fill
+                    && circle.stroke == Stroke::new(1.5, expected_handle_accent)
+                    && circle.radius <= 8.0
+                {
+                    solid_resting_knob = true;
+                }
+            }
+            assert!(held_rim_found, "held secondary key must paint teal rim");
+            assert!(
+                ok_rim_found,
+                "held primary OK key must paint outer teal rim"
+            );
+            assert!(
+                solid_resting_knob,
+                "volume slider in {pref:?} must paint a solid resting handle knob"
+            );
+            out.textures_delta.clear();
+        }
     }
 }
