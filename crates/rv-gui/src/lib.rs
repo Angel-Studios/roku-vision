@@ -12,6 +12,7 @@ pub mod screens;
 pub mod script;
 pub mod stats;
 pub mod status;
+pub mod theme;
 mod video;
 
 use std::fmt;

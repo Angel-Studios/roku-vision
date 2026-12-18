@@ -1,0 +1,1817 @@
+//! Dual Dark and Light theme tokens, `egui::Style` setup, and reusable widget helpers.
+
+use std::sync::{Arc, LazyLock};
+
+use eframe::egui::emath::GuiRounding as _;
+use eframe::egui::style::{HandleShape, Selection, WidgetVisuals, Widgets};
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Id, Margin, Painter, Rect,
+    Response, Role, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle, Ui, Vec2, WidgetInfo,
+    pos2, vec2,
+};
+
+use crate::fonts;
+
+/// Tight inline gap between an icon and a label, in logical points.
+pub const SPACE_1: f32 = 4.0;
+/// Standard gap between adjacent controls in a row or key grid.
+pub const SPACE_2: f32 = 8.0;
+/// Gap between rows in a section, or standard container inner margin.
+pub const SPACE_3: f32 = 12.0;
+/// Space between inspector sections and horizontal panel margin.
+pub const SPACE_4: f32 = 16.0;
+/// Modal inner margin and major vertical section gap.
+pub const SPACE_5: f32 = 20.0;
+/// Screen outer margin on the devices screen and card inner margin on the token screen.
+pub const SPACE_6: f32 = 24.0;
+/// Wide vertical separation above primary screen headers.
+pub const SPACE_8: f32 = 32.0;
+
+/// Corner radius for compact metadata chips (`stb`, `tv`, firmware).
+pub const RADIUS_CHIP: u8 = 4;
+/// Corner radius for buttons, text fields, combo boxes, and remote keys.
+pub const RADIUS_CONTROL: u8 = 6;
+/// Corner radius for studio cards, the device table, the D-pad well, and HUD banners.
+pub const RADIUS_CARD: u8 = 10;
+/// Corner radius for modal dialog frames.
+pub const RADIUS_MODAL: u8 = 12;
+/// Corner radius for pills, count badges, circular buttons, and step circles.
+pub const RADIUS_PILL: u8 = 255;
+
+/// The [`TextStyle::Name`] key for dialog and empty-state titles.
+pub const TEXT_STYLE_SUBHEADING: &str = "subheading";
+
+/// Font size in points for page titles (`TextStyle::Heading`).
+pub const FONT_SIZE_HEADING: f32 = 20.0;
+/// Font size in points for dialog and empty-state titles (`subheading`).
+pub const FONT_SIZE_SUBHEADING: f32 = 15.5;
+/// Font size in points for body text (`TextStyle::Body`).
+pub const FONT_SIZE_BODY: f32 = 13.5;
+/// Font size in points for control labels (`TextStyle::Button`).
+pub const FONT_SIZE_BUTTON: f32 = 13.0;
+/// Font size in points for tabular telemetry and code (`TextStyle::Monospace`).
+pub const FONT_SIZE_MONOSPACE: f32 = 12.5;
+/// Font size in points for uppercase headers, pills, and helper notes (`TextStyle::Small`).
+pub const FONT_SIZE_SMALL: f32 = 11.0;
+
+/// Duration in seconds for hover, focus, and state transitions (140 ms).
+pub const INTERACTION_ANIMATION_SECS: f32 = 0.14;
+
+/// Default height in logical points for standard action buttons.
+pub const CONTROL_HEIGHT: f32 = 32.0;
+/// Compact height in logical points for status bar and table controls.
+pub const COMPACT_CONTROL_HEIGHT: f32 = 28.0;
+
+const BUTTON_PAD_X: f32 = SPACE_3;
+const BUTTON_PAD_Y: f32 = SPACE_1;
+const PILL_PAD_X: f32 = SPACE_2;
+const PILL_PAD_Y: f32 = 3.0;
+const PILL_DOT_RADIUS: f32 = 3.0;
+const PILL_DOT_GAP: f32 = 6.0;
+const CHIP_PAD_X: f32 = 6.0;
+const CHIP_PAD_Y: f32 = 2.0;
+const FOCUS_STROKE_WIDTH: f32 = 1.5;
+
+static SUBHEADING_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(TEXT_STYLE_SUBHEADING));
+
+/// Return the [`TextStyle`] for dialog and empty-state titles (`subheading`).
+pub fn subheading_style() -> TextStyle {
+    TextStyle::Name(Arc::clone(&SUBHEADING_NAME))
+}
+
+/// Return a `Geist Medium` [`FontId`] at `size` points.
+pub fn medium_font(size: f32) -> FontId {
+    FontId::new(size, fonts::medium_family())
+}
+
+/// Return a `Geist SemiBold` [`FontId`] at `size` points.
+pub fn semibold_font(size: f32) -> FontId {
+    FontId::new(size, fonts::semibold_family())
+}
+
+/// Return a `Geist Mono Medium` [`FontId`] at `size` points.
+pub fn mono_medium_font(size: f32) -> FontId {
+    FontId::new(size, fonts::mono_medium_family())
+}
+
+/// Theme choice for the window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemePreference {
+    /// Follow the theme of the operating system.
+    #[default]
+    System,
+    /// Force Dark Mode (Graphite Slate and Signal Teal).
+    Dark,
+    /// Force Light Mode (Alabaster Slate and Signal Teal).
+    Light,
+}
+
+impl ThemePreference {
+    /// Return the next preference in the cycle: `System`, `Dark`, `Light`, `System`.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::System => Self::Dark,
+            Self::Dark => Self::Light,
+            Self::Light => Self::System,
+        }
+    }
+
+    /// Return the short button label for this preference.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    /// Return the hover tooltip text for this preference.
+    pub const fn tooltip(self) -> &'static str {
+        match self {
+            Self::System => "Theme: System. Click to change to Dark.",
+            Self::Dark => "Theme: Dark. Click to change to Light.",
+            Self::Light => "Theme: Light. Click to change to System.",
+        }
+    }
+
+    /// Convert this preference to an [`egui::ThemePreference`].
+    pub const fn to_egui(self) -> egui::ThemePreference {
+        match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Dark => egui::ThemePreference::Dark,
+            Self::Light => egui::ThemePreference::Light,
+        }
+    }
+
+    /// Convert an [`egui::ThemePreference`] to this preference type.
+    pub const fn from_egui(pref: egui::ThemePreference) -> Self {
+        match pref {
+            egui::ThemePreference::System => Self::System,
+            egui::ThemePreference::Dark => Self::Dark,
+            egui::ThemePreference::Light => Self::Light,
+        }
+    }
+
+    /// Apply this preference to `ctx`.
+    ///
+    /// This method updates the native window titlebar. It also requests a repaint.
+    pub fn apply(self, ctx: &egui::Context) {
+        ctx.options_mut(|opt| {
+            opt.sync_window_theme = true;
+        });
+        ctx.set_theme(self.to_egui());
+        ctx.request_repaint();
+    }
+}
+
+impl From<ThemePreference> for egui::ThemePreference {
+    fn from(value: ThemePreference) -> Self {
+        value.to_egui()
+    }
+}
+
+impl From<egui::ThemePreference> for ThemePreference {
+    fn from(value: egui::ThemePreference) -> Self {
+        Self::from_egui(value)
+    }
+}
+
+/// Read the active [`ThemePreference`] from `ctx`.
+pub fn current_preference(ctx: &egui::Context) -> ThemePreference {
+    ctx.options(|opt| ThemePreference::from_egui(opt.theme_preference))
+}
+
+/// Semantic color tokens for one window theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// Dark frame behind the 16:9 device video.
+    pub video_backdrop: Color32,
+    /// Primary text over the dark video viewport.
+    pub video_text_primary: Color32,
+    /// Secondary text over the dark video viewport.
+    pub video_text_secondary: Color32,
+    /// Muted text over the dark video viewport.
+    pub video_text_muted: Color32,
+    /// Translucent overlay over the video for a file drag.
+    pub drop_overlay_scrim: Color32,
+    /// Translucent backdrop behind a modal dialog.
+    pub modal_backdrop: Color32,
+
+    /// Base canvas for the token and devices screens.
+    pub app_bg: Color32,
+    /// Elevated surface for the side inspector and bottom status bar.
+    pub panel_bg: Color32,
+    /// Single-level surface for cards, modals, and the device table.
+    pub card_bg: Color32,
+    /// Recessed surface for the D-pad well.
+    pub recessed_well: Color32,
+    /// Recessed surface for text input fields.
+    pub input_bg: Color32,
+
+    /// Rest fill for neutral buttons and remote keys.
+    pub key_fill: Color32,
+    /// Hover fill for neutral buttons and remote keys.
+    pub key_hover: Color32,
+    /// Press fill for neutral buttons and remote keys.
+    pub key_press: Color32,
+    /// Background fill for neutral chips and count badges.
+    pub chip_fill: Color32,
+
+    /// Translucent 1 px hairline for section dividers and quiet borders.
+    pub hairline: Color32,
+    /// Solid 1 px hairline for cards, modals, inputs, and buttons.
+    pub hairline_solid: Color32,
+    /// Hover border color for interactive controls.
+    pub border_hover: Color32,
+    /// Soft card shadow color for Light Mode containers with no border.
+    pub card_shadow: Color32,
+
+    /// Rest fill for primary Signal Teal actions.
+    pub primary: Color32,
+    /// Hover fill for primary Signal Teal actions.
+    pub primary_hover: Color32,
+    /// Press fill for primary Signal Teal actions.
+    pub primary_press: Color32,
+    /// Foreground text and icon color on primary Signal Teal actions.
+    pub on_primary: Color32,
+
+    /// Accent text, active icon, held-key rim, and keyboard focus outline.
+    pub accent_text: Color32,
+    /// Soft accent fill for `Sound on`, cost pills, and outline hover states.
+    pub accent_fill: Color32,
+    /// Press fill for outline accent buttons.
+    pub accent_press_fill: Color32,
+    /// Accent border for `Attach`, `Sound on`, and active controls.
+    pub accent_border: Color32,
+
+    /// Primary text color on app, panel, and card surfaces.
+    pub text_primary: Color32,
+    /// Secondary text color on app, panel, and card surfaces.
+    pub text_secondary: Color32,
+    /// Muted text color for section headers and helper notes.
+    pub text_muted: Color32,
+
+    /// Semantic emerald foreground for `Ready` and `running`.
+    pub success_fg: Color32,
+    /// Semantic emerald background fill.
+    pub success_bg: Color32,
+    /// Semantic emerald border color.
+    pub success_border: Color32,
+
+    /// Semantic amber foreground for `pending` and foreign-run notices.
+    pub warning_fg: Color32,
+    /// Semantic amber background fill.
+    pub warning_bg: Color32,
+    /// Semantic amber border color.
+    pub warning_border: Color32,
+
+    /// Semantic crimson foreground for `Stop`, errors, and `Failed`.
+    pub danger_fg: Color32,
+    /// Semantic crimson rest fill.
+    pub danger_bg: Color32,
+    /// Semantic crimson hover fill.
+    pub danger_hover: Color32,
+    /// Semantic crimson press fill.
+    pub danger_press: Color32,
+    /// Semantic crimson border color.
+    pub danger_border: Color32,
+
+    /// Foreground text on the 5-minute warning banner for runtime.
+    pub hud_warning_fg: Color32,
+    /// Background fill on the 5-minute warning banner for runtime.
+    pub hud_warning_bg: Color32,
+}
+
+/// Dark Mode semantic palette: Graphite Slate and Signal Teal.
+pub const DARK_PALETTE: Palette = Palette {
+    video_backdrop: Color32::from_rgb(0x09, 0x0B, 0x0E),
+    video_text_primary: Color32::from_rgb(0xF1, 0xF5, 0xF8),
+    video_text_secondary: Color32::from_rgb(0x9E, 0xA8, 0xB8),
+    video_text_muted: Color32::from_rgb(0x82, 0x8E, 0x9F),
+    drop_overlay_scrim: Color32::from_black_alpha(180),
+    modal_backdrop: Color32::from_black_alpha(140),
+
+    app_bg: Color32::from_rgb(0x10, 0x13, 0x18),
+    panel_bg: Color32::from_rgb(0x15, 0x19, 0x20),
+    card_bg: Color32::from_rgb(0x18, 0x1D, 0x25),
+    recessed_well: Color32::from_rgb(0x0E, 0x12, 0x17),
+    input_bg: Color32::from_rgb(0x0E, 0x12, 0x17),
+
+    key_fill: Color32::from_rgb(0x1E, 0x24, 0x2E),
+    key_hover: Color32::from_rgb(0x26, 0x2E, 0x3B),
+    key_press: Color32::from_rgb(0x18, 0x1E, 0x27),
+    chip_fill: Color32::from_rgb(0x1E, 0x24, 0x2E),
+
+    hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 20),
+    hairline_solid: Color32::from_rgb(0x24, 0x2B, 0x36),
+    border_hover: Color32::from_rgba_unmultiplied_const(255, 255, 255, 38),
+    card_shadow: Color32::TRANSPARENT,
+
+    primary: Color32::from_rgb(0x0B, 0x6E, 0x67),
+    primary_hover: Color32::from_rgb(0x0D, 0x80, 0x77),
+    primary_press: Color32::from_rgb(0x08, 0x57, 0x51),
+    on_primary: Color32::WHITE,
+
+    accent_text: Color32::from_rgb(0x38, 0xD9, 0xC5),
+    accent_fill: Color32::from_rgb(0x10, 0x2A, 0x2B),
+    accent_press_fill: Color32::from_rgb(0x0C, 0x21, 0x22),
+    accent_border: Color32::from_rgb(0x0D, 0x80, 0x77),
+
+    text_primary: Color32::from_rgb(0xF1, 0xF5, 0xF8),
+    text_secondary: Color32::from_rgb(0x9E, 0xA8, 0xB8),
+    text_muted: Color32::from_rgb(0x82, 0x8E, 0x9F),
+
+    success_fg: Color32::from_rgb(0x4A, 0xDE, 0x80),
+    success_bg: Color32::from_rgb(0x10, 0x2B, 0x20),
+    success_border: Color32::from_rgb(0x1B, 0x4D, 0x38),
+
+    warning_fg: Color32::from_rgb(0xFB, 0xBF, 0x24),
+    warning_bg: Color32::from_rgb(0x2B, 0x21, 0x10),
+    warning_border: Color32::from_rgb(0x5C, 0x45, 0x1C),
+
+    danger_fg: Color32::from_rgb(0xFC, 0xA5, 0xA5),
+    danger_bg: Color32::from_rgb(0x30, 0x14, 0x19),
+    danger_hover: Color32::from_rgb(0x3D, 0x1A, 0x21),
+    danger_press: Color32::from_rgb(0x26, 0x0F, 0x13),
+    danger_border: Color32::from_rgb(0x6E, 0x26, 0x33),
+
+    hud_warning_fg: Color32::from_rgb(0x1A, 0x14, 0x00),
+    hud_warning_bg: Color32::from_rgb(0xF5, 0xB8, 0x2E),
+};
+
+/// Light Mode semantic palette: Alabaster Slate and Signal Teal.
+pub const LIGHT_PALETTE: Palette = Palette {
+    video_backdrop: Color32::from_rgb(0x0E, 0x11, 0x16),
+    video_text_primary: Color32::from_rgb(0xF1, 0xF5, 0xF8),
+    video_text_secondary: Color32::from_rgb(0x9E, 0xA8, 0xB8),
+    video_text_muted: Color32::from_rgb(0x82, 0x8E, 0x9F),
+    drop_overlay_scrim: Color32::from_black_alpha(180),
+    modal_backdrop: Color32::from_rgba_unmultiplied_const(15, 23, 42, 80),
+
+    app_bg: Color32::from_rgb(0xF5, 0xF7, 0xF9),
+    panel_bg: Color32::from_rgb(0xED, 0xF1, 0xF5),
+    card_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    recessed_well: Color32::from_rgb(0xE2, 0xE8, 0xEE),
+    input_bg: Color32::from_rgb(0xF8, 0xFA, 0xFB),
+
+    key_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    key_hover: Color32::from_rgb(0xF1, 0xF5, 0xF9),
+    key_press: Color32::from_rgb(0xE2, 0xE8, 0xEE),
+    chip_fill: Color32::from_rgb(0xE2, 0xE8, 0xEE),
+
+    hairline: Color32::from_rgb(0xD4, 0xDC, 0xE4),
+    hairline_solid: Color32::from_rgb(0xD4, 0xDC, 0xE4),
+    border_hover: Color32::from_rgb(0xB8, 0xC4, 0xD0),
+    card_shadow: Color32::from_rgba_unmultiplied_const(15, 23, 42, 15),
+
+    primary: Color32::from_rgb(0x0B, 0x6E, 0x67),
+    primary_hover: Color32::from_rgb(0x08, 0x57, 0x51),
+    primary_press: Color32::from_rgb(0x06, 0x45, 0x40),
+    on_primary: Color32::WHITE,
+
+    accent_text: Color32::from_rgb(0x0B, 0x5E, 0x58),
+    accent_fill: Color32::from_rgb(0xE4, 0xF5, 0xF3),
+    accent_press_fill: Color32::from_rgb(0xCF, 0xEC, 0xE8),
+    accent_border: Color32::from_rgb(0x0D, 0x80, 0x77),
+
+    text_primary: Color32::from_rgb(0x13, 0x18, 0x20),
+    text_secondary: Color32::from_rgb(0x47, 0x52, 0x64),
+    text_muted: Color32::from_rgb(0x59, 0x65, 0x78),
+
+    success_fg: Color32::from_rgb(0x15, 0x80, 0x3D),
+    success_bg: Color32::from_rgb(0xDC, 0xFC, 0xE7),
+    success_border: Color32::from_rgb(0x86, 0xEF, 0xAC),
+
+    warning_fg: Color32::from_rgb(0x92, 0x40, 0x0E),
+    warning_bg: Color32::from_rgb(0xFE, 0xF3, 0xC7),
+    warning_border: Color32::from_rgb(0xFC, 0xD3, 0x4D),
+
+    danger_fg: Color32::from_rgb(0xB9, 0x1C, 0x1C),
+    danger_bg: Color32::from_rgb(0xFE, 0xE2, 0xE2),
+    danger_hover: Color32::from_rgb(0xFC, 0xDA, 0xDA),
+    danger_press: Color32::from_rgb(0xFC, 0xD0, 0xD0),
+    danger_border: Color32::from_rgb(0xFC, 0xA5, 0xA5),
+
+    hud_warning_fg: Color32::from_rgb(0x1A, 0x14, 0x00),
+    hud_warning_bg: Color32::from_rgb(0xF5, 0xB8, 0x2E),
+};
+
+/// Return the semantic [`Palette`] for `theme`.
+pub const fn palette(theme: egui::Theme) -> &'static Palette {
+    match theme {
+        egui::Theme::Dark => &DARK_PALETTE,
+        egui::Theme::Light => &LIGHT_PALETTE,
+    }
+}
+
+/// Return the active semantic [`Palette`] for `ctx`.
+pub fn palette_for(ctx: &egui::Context) -> &'static Palette {
+    palette(ctx.theme())
+}
+
+/// Semantic tone for [`status_pill`] and [`mono_status_pill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTone {
+    /// Neutral slate pill for `shutdown`, `Stopped`, `Closed`, and counts.
+    Neutral,
+    /// Signal Teal pill for `USD` cost and active telemetry accents.
+    Accent,
+    /// Emerald pill for `Ready` and `running`.
+    Success,
+    /// Amber pill for `pending`, transitions, and foreign-run notices.
+    Warning,
+    /// Crimson pill for `Failed` and error states.
+    Danger,
+}
+
+impl StatusTone {
+    fn colors(self, p: &Palette) -> (Color32, Color32, Color32) {
+        match self {
+            Self::Neutral => (p.chip_fill, p.hairline_solid, p.text_secondary),
+            Self::Accent => (p.accent_fill, p.accent_border, p.accent_text),
+            Self::Success => (p.success_bg, p.success_border, p.success_fg),
+            Self::Warning => (p.warning_bg, p.warning_border, p.warning_fg),
+            Self::Danger => (p.danger_bg, p.danger_border, p.danger_fg),
+        }
+    }
+}
+
+/// Build the complete [`egui::Style`] for `theme`.
+pub fn style_for(theme: egui::Theme) -> Style {
+    let p = palette(theme);
+    let is_dark = matches!(theme, egui::Theme::Dark);
+    let mut style = theme.default_style();
+
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(FONT_SIZE_HEADING, fonts::semibold_family()),
+    );
+    style.text_styles.insert(
+        subheading_style(),
+        FontId::new(FONT_SIZE_SUBHEADING, fonts::semibold_family()),
+    );
+    style.text_styles.insert(
+        TextStyle::Body,
+        FontId::new(FONT_SIZE_BODY, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(FONT_SIZE_BUTTON, fonts::medium_family()),
+    );
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(FONT_SIZE_MONOSPACE, FontFamily::Monospace),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(FONT_SIZE_SMALL, FontFamily::Proportional),
+    );
+    style.drag_value_text_style = TextStyle::Monospace;
+    style.animation_time = INTERACTION_ANIMATION_SECS;
+
+    style.spacing.item_spacing = vec2(SPACE_2, SPACE_2);
+    style.spacing.window_margin = Margin::same(SPACE_3 as i8);
+    style.spacing.menu_margin = Margin::same(SPACE_2 as i8);
+    style.spacing.button_padding = vec2(SPACE_3, SPACE_1);
+    style.spacing.interact_size = vec2(40.0, 24.0);
+    style.spacing.slider_rail_height = 6.0;
+    style.spacing.icon_spacing = SPACE_1;
+    style.spacing.combo_width = 160.0;
+    style.spacing.text_edit_width = 280.0;
+
+    let visuals = &mut style.visuals;
+    visuals.dark_mode = is_dark;
+    visuals.panel_fill = p.panel_bg;
+    visuals.window_fill = p.card_bg;
+    visuals.window_stroke = Stroke::new(1.0, p.hairline_solid);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_MODAL);
+    visuals.window_shadow = Shadow::NONE;
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_CONTROL);
+    visuals.popup_shadow = Shadow::NONE;
+    visuals.extreme_bg_color = p.recessed_well;
+    visuals.text_edit_bg_color = Some(p.input_bg);
+    visuals.faint_bg_color = if is_dark {
+        Color32::from_rgba_unmultiplied_const(255, 255, 255, 8)
+    } else {
+        p.panel_bg
+    };
+    visuals.weak_text_color = Some(p.text_muted);
+    visuals.hyperlink_color = p.accent_text;
+    visuals.warn_fg_color = p.warning_fg;
+    visuals.error_fg_color = p.danger_fg;
+    visuals.slider_trailing_fill = true;
+    visuals.handle_shape = HandleShape::Circle;
+    visuals.interact_cursor = Some(CursorIcon::PointingHand);
+    visuals.selection = Selection {
+        bg_fill: p.accent_fill,
+        stroke: Stroke::new(FOCUS_STROKE_WIDTH, p.accent_text),
+    };
+    visuals.text_cursor.stroke = Stroke::new(2.0, p.accent_text);
+    visuals.ime_composition.active_underline_stroke = Stroke::new(2.0, p.accent_text);
+    visuals.ime_composition.inactive_underline_stroke =
+        Stroke::new(2.0, p.accent_text.linear_multiply(0.5));
+    visuals.code.bg_color = p.chip_fill;
+    visuals.code.corner_radius = CornerRadius::same(RADIUS_CHIP);
+    visuals.widgets = Widgets {
+        noninteractive: WidgetVisuals {
+            bg_fill: p.panel_bg,
+            weak_bg_fill: p.panel_bg,
+            bg_stroke: Stroke::new(1.0, p.hairline),
+            fg_stroke: Stroke::new(1.0, p.text_primary),
+            corner_radius: CornerRadius::same(RADIUS_CHIP),
+            expansion: 0.0,
+        },
+        inactive: WidgetVisuals {
+            bg_fill: p.key_fill,
+            weak_bg_fill: p.key_fill,
+            bg_stroke: Stroke::new(1.0, p.hairline_solid),
+            fg_stroke: Stroke::new(1.0, p.text_primary),
+            corner_radius: CornerRadius::same(RADIUS_CONTROL),
+            expansion: 0.0,
+        },
+        hovered: WidgetVisuals {
+            bg_fill: p.key_hover,
+            weak_bg_fill: p.key_hover,
+            bg_stroke: Stroke::new(1.0, p.border_hover),
+            fg_stroke: Stroke::new(1.5, p.text_primary),
+            corner_radius: CornerRadius::same(RADIUS_CONTROL),
+            expansion: 0.0,
+        },
+        active: WidgetVisuals {
+            bg_fill: p.key_press,
+            weak_bg_fill: p.key_press,
+            bg_stroke: Stroke::new(1.0, p.accent_border),
+            fg_stroke: Stroke::new(1.5, p.text_primary),
+            corner_radius: CornerRadius::same(RADIUS_CONTROL),
+            expansion: 0.0,
+        },
+        open: WidgetVisuals {
+            bg_fill: p.card_bg,
+            weak_bg_fill: p.key_hover,
+            bg_stroke: Stroke::new(1.0, p.accent_border),
+            fg_stroke: Stroke::new(1.0, p.text_primary),
+            corner_radius: CornerRadius::same(RADIUS_CONTROL),
+            expansion: 0.0,
+        },
+    };
+
+    style
+}
+
+/// Install the Dark and Light styles in `ctx`.
+///
+/// This function applies [`ThemePreference::System`] to `ctx`.
+pub fn install(ctx: &egui::Context) {
+    ctx.set_style_of(egui::Theme::Dark, style_for(egui::Theme::Dark));
+    ctx.set_style_of(egui::Theme::Light, style_for(egui::Theme::Light));
+    ThemePreference::System.apply(ctx);
+}
+
+/// Draw `slider` with the Signal Teal fill and a circular handle.
+pub fn accent_slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
+    let p = palette_for(ui.ctx());
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        let is_dark = visuals.dark_mode;
+        visuals.slider_trailing_fill = true;
+        visuals.handle_shape = HandleShape::Circle;
+        let accent_fill = if is_dark { p.accent_text } else { p.primary };
+        let selection_fg = if is_dark {
+            p.video_backdrop
+        } else {
+            p.on_primary
+        };
+        visuals.selection.bg_fill = accent_fill;
+        visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, selection_fg);
+        let rail_bg = if is_dark {
+            p.key_hover
+        } else {
+            p.recessed_well
+        };
+        let active_handle_fill = if is_dark { p.text_primary } else { p.card_bg };
+        visuals.widgets.inactive.bg_fill = rail_bg;
+        visuals.widgets.hovered.bg_fill = active_handle_fill;
+        visuals.widgets.active.bg_fill = active_handle_fill;
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.5, accent_fill);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(2.0, accent_fill);
+        visuals.widgets.active.fg_stroke = Stroke::new(2.0, accent_fill);
+        ui.add(slider)
+    })
+    .inner
+}
+
+/// Blend `off` and `on` with a smooth transition.
+///
+/// When `active` is `true`, the color moves to `on`. When `active` is `false`, it moves to `off`.
+pub fn animate_color(
+    ctx: &egui::Context,
+    id: Id,
+    active: bool,
+    off: Color32,
+    on: Color32,
+) -> Color32 {
+    let factor = ctx.animate_bool_responsive(id, active);
+    off.lerp_to_gamma(on, factor)
+}
+
+/// Blend `rest`, `hover`, and `press` fills with smooth transitions.
+pub fn animate_hover_press(
+    ctx: &egui::Context,
+    id: Id,
+    hovered: bool,
+    pressed: bool,
+    rest: Color32,
+    hover: Color32,
+    press: Color32,
+) -> Color32 {
+    let hover_t = ctx.animate_bool_responsive(id.with("hover"), hovered || pressed);
+    let press_t = ctx.animate_bool_responsive(id.with("press"), pressed);
+    let base = rest.lerp_to_gamma(hover, hover_t);
+    base.lerp_to_gamma(press, press_t)
+}
+
+/// Visual style option for window buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// Solid Signal Teal primary action.
+    Primary,
+    /// Neutral slate secondary action.
+    Secondary,
+    /// Teal-outlined accent action.
+    OutlineAccent,
+    /// Crimson destructive action.
+    Danger,
+}
+
+#[derive(Clone, Copy)]
+struct ButtonColors {
+    fill_rest: Color32,
+    fill_hover: Color32,
+    fill_press: Color32,
+    stroke_rest: Stroke,
+    stroke_hover: Stroke,
+    stroke_press: Stroke,
+    focus_ring: Color32,
+    text: Color32,
+}
+
+impl ButtonKind {
+    fn colors(self, p: &Palette) -> ButtonColors {
+        match self {
+            Self::Primary => ButtonColors {
+                fill_rest: p.primary,
+                fill_hover: p.primary_hover,
+                fill_press: p.primary_press,
+                stroke_rest: Stroke::NONE,
+                stroke_hover: Stroke::NONE,
+                stroke_press: Stroke::NONE,
+                focus_ring: p.on_primary,
+                text: p.on_primary,
+            },
+            Self::Secondary => ButtonColors {
+                fill_rest: p.key_fill,
+                fill_hover: p.key_hover,
+                fill_press: p.key_press,
+                stroke_rest: Stroke::new(1.0, p.hairline_solid),
+                stroke_hover: Stroke::new(1.0, p.border_hover),
+                stroke_press: Stroke::new(1.0, p.accent_border),
+                focus_ring: p.accent_text,
+                text: p.text_primary,
+            },
+            Self::OutlineAccent => ButtonColors {
+                fill_rest: Color32::TRANSPARENT,
+                fill_hover: p.accent_fill,
+                fill_press: p.accent_press_fill,
+                stroke_rest: Stroke::new(1.0, p.accent_border),
+                stroke_hover: Stroke::new(1.0, p.accent_border),
+                stroke_press: Stroke::new(1.0, p.accent_text),
+                focus_ring: p.accent_text,
+                text: p.accent_text,
+            },
+            Self::Danger => ButtonColors {
+                fill_rest: p.danger_bg,
+                fill_hover: p.danger_hover,
+                fill_press: p.danger_press,
+                stroke_rest: Stroke::new(1.0, p.danger_border),
+                stroke_hover: Stroke::new(1.0, p.danger_fg),
+                stroke_press: Stroke::new(1.0, p.danger_fg),
+                focus_ring: p.accent_text,
+                text: p.danger_fg,
+            },
+        }
+    }
+}
+
+type IconPainter<'a> = &'a dyn Fn(&Painter, Rect, Color32);
+
+fn sanitize_dim(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn paint_styled_button(
+    ui: &mut Ui,
+    label: &str,
+    accessible_label: &str,
+    min_size: Vec2,
+    colors: ButtonColors,
+    leading_icon: Option<(f32, IconPainter<'_>)>,
+) -> Response {
+    let font_id = TextStyle::Button.resolve(ui.style());
+    let galley = if label.is_empty() {
+        None
+    } else {
+        Some(
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font_id, colors.text),
+        )
+    };
+
+    let text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
+    let icon_width = leading_icon.map_or(0.0, |(size, _)| sanitize_dim(size));
+    let icon_gap = if icon_width > 0.0 && galley.is_some() {
+        SPACE_1
+    } else {
+        0.0
+    };
+    let content_w = icon_width + icon_gap + text_size.x;
+    let content_h = text_size.y.max(icon_width);
+    let pad_x = if galley.is_some() {
+        BUTTON_PAD_X
+    } else {
+        SPACE_1
+    };
+    let desired = vec2(
+        (content_w + pad_x * 2.0).max(sanitize_dim(min_size.x)),
+        (content_h + BUTTON_PAD_Y * 2.0).max(sanitize_dim(min_size.y)),
+    );
+
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("fill"),
+            hovered,
+            pressed,
+            colors.fill_rest,
+            colors.fill_hover,
+            colors.fill_press,
+        );
+        let stroke_color = animate_hover_press(
+            ui.ctx(),
+            response.id.with("stroke"),
+            hovered,
+            pressed,
+            colors.stroke_rest.color,
+            colors.stroke_hover.color,
+            colors.stroke_press.color,
+        );
+        let stroke_width = if pressed {
+            colors.stroke_press.width
+        } else if hovered {
+            colors.stroke_hover.width
+        } else {
+            colors.stroke_rest.width
+        };
+        let stroke = if response.has_focus() && enabled && colors.stroke_rest.width > 0.0 {
+            Stroke::new(FOCUS_STROKE_WIDTH, colors.focus_ring)
+        } else {
+            Stroke::new(stroke_width, stroke_color)
+        };
+
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+        if response.has_focus() && enabled && colors.stroke_rest.width == 0.0 {
+            let inset_rect = rect.shrink(2.0);
+            if inset_rect.is_positive() {
+                painter.rect_stroke(
+                    inset_rect,
+                    CornerRadius::same(RADIUS_CONTROL.saturating_sub(2)),
+                    Stroke::new(FOCUS_STROKE_WIDTH, colors.focus_ring),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+
+        let start_x = rect.center().x - content_w * 0.5;
+        if let Some((_, paint_icon)) = leading_icon
+            && icon_width > 0.0
+        {
+            let icon_rect = Rect::from_center_size(
+                pos2(start_x + icon_width * 0.5, rect.center().y),
+                Vec2::splat(icon_width),
+            );
+            paint_icon(painter, icon_rect, colors.text);
+        }
+        if let Some(galley) = galley {
+            let text_pos = pos2(
+                start_x + icon_width + icon_gap,
+                rect.center().y - galley.size().y * 0.5,
+            )
+            .round_to_pixels(painter.pixels_per_point());
+            painter.galley(text_pos, galley, colors.text);
+        }
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, accessible_label));
+    response
+}
+
+/// Draw a button with a vector icon and optional visible text.
+///
+/// Pass an empty `label` for an icon-only button. Set `accessible_label` to the button
+/// name for accessibility tools.
+pub fn icon_button(
+    ui: &mut Ui,
+    kind: ButtonKind,
+    label: &str,
+    accessible_label: &str,
+    min_size: Vec2,
+    icon_size: f32,
+    paint_icon: impl Fn(&Painter, Rect, Color32),
+) -> Response {
+    let p = palette_for(ui.ctx());
+    paint_styled_button(
+        ui,
+        label,
+        accessible_label,
+        min_size,
+        kind.colors(p),
+        Some((icon_size, &paint_icon)),
+    )
+}
+
+/// Draw a primary Signal Teal button (`OK`, `Start`, `+ New device`, `Check and save`).
+pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
+    primary_button_sized(ui, label, vec2(0.0, CONTROL_HEIGHT))
+}
+
+/// Draw a primary Signal Teal button with a minimum size.
+pub fn primary_button_sized(ui: &mut Ui, label: &str, min_size: Vec2) -> Response {
+    let p = palette_for(ui.ctx());
+    paint_styled_button(
+        ui,
+        label,
+        label,
+        min_size,
+        ButtonKind::Primary.colors(p),
+        None,
+    )
+}
+
+/// Draw a neutral secondary action button.
+pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
+    secondary_button_sized(ui, label, vec2(0.0, CONTROL_HEIGHT))
+}
+
+/// Draw a neutral secondary action button with a minimum size.
+pub fn secondary_button_sized(ui: &mut Ui, label: &str, min_size: Vec2) -> Response {
+    let p = palette_for(ui.ctx());
+    paint_styled_button(
+        ui,
+        label,
+        label,
+        min_size,
+        ButtonKind::Secondary.colors(p),
+        None,
+    )
+}
+
+/// Draw a teal-outlined accent button (`Attach`).
+pub fn outline_accent_button(ui: &mut Ui, label: &str) -> Response {
+    outline_accent_button_sized(ui, label, vec2(0.0, CONTROL_HEIGHT))
+}
+
+/// Draw a teal-outlined accent button with a minimum size.
+pub fn outline_accent_button_sized(ui: &mut Ui, label: &str, min_size: Vec2) -> Response {
+    let p = palette_for(ui.ctx());
+    paint_styled_button(
+        ui,
+        label,
+        label,
+        min_size,
+        ButtonKind::OutlineAccent.colors(p),
+        None,
+    )
+}
+
+/// Draw a crimson destructive action button (`Stop`, `Remove`).
+pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
+    danger_button_sized(ui, label, vec2(0.0, CONTROL_HEIGHT))
+}
+
+/// Draw a crimson destructive action button with a minimum size.
+pub fn danger_button_sized(ui: &mut Ui, label: &str, min_size: Vec2) -> Response {
+    let p = palette_for(ui.ctx());
+    paint_styled_button(
+        ui,
+        label,
+        label,
+        min_size,
+        ButtonKind::Danger.colors(p),
+        None,
+    )
+}
+
+/// Draw a semantic pill badge with an optional status dot.
+pub fn status_pill(ui: &mut Ui, tone: StatusTone, text: &str, with_dot: bool) -> Response {
+    paint_pill(ui, tone, text, with_dot, medium_font(FONT_SIZE_SMALL))
+}
+
+/// Draw a tabular monospace semantic pill badge (`USD 0.04` or counts).
+pub fn mono_status_pill(ui: &mut Ui, tone: StatusTone, text: &str, with_dot: bool) -> Response {
+    paint_pill(ui, tone, text, with_dot, mono_medium_font(FONT_SIZE_SMALL))
+}
+
+fn paint_pill(
+    ui: &mut Ui,
+    tone: StatusTone,
+    text: &str,
+    with_dot: bool,
+    font_id: FontId,
+) -> Response {
+    let p = palette_for(ui.ctx());
+    let (bg, border, fg) = tone.colors(p);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font_id, fg);
+    let dot_space = if with_dot {
+        PILL_DOT_RADIUS * 2.0 + PILL_DOT_GAP
+    } else {
+        0.0
+    };
+    let size = vec2(
+        PILL_PAD_X * 2.0 + dot_space + galley.size().x,
+        (PILL_PAD_Y * 2.0 + galley.size().y).max(20.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_PILL),
+            bg,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        let mut x = rect.min.x + PILL_PAD_X;
+        if with_dot {
+            painter.circle_filled(
+                pos2(x + PILL_DOT_RADIUS, rect.center().y),
+                PILL_DOT_RADIUS,
+                fg,
+            );
+            x += dot_space;
+        }
+        let text_pos = pos2(x, rect.center().y - galley.size().y * 0.5)
+            .round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, fg);
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
+    response
+}
+
+/// Draw a compact metadata chip (`stb`, `tv`, or firmware version).
+pub fn chip_badge(ui: &mut Ui, text: &str, monospace: bool) -> Response {
+    let p = palette_for(ui.ctx());
+    let font_id = if monospace {
+        FontId::new(FONT_SIZE_SMALL, FontFamily::Monospace)
+    } else {
+        medium_font(FONT_SIZE_SMALL)
+    };
+    let fg = p.text_secondary;
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font_id, fg);
+    let size = vec2(
+        CHIP_PAD_X * 2.0 + galley.size().x,
+        (CHIP_PAD_Y * 2.0 + galley.size().y).max(18.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_CHIP),
+            p.chip_fill,
+            Stroke::new(1.0, p.hairline_solid),
+            StrokeKind::Inside,
+        );
+        let text_pos = pos2(
+            rect.min.x + CHIP_PAD_X,
+            rect.center().y - galley.size().y * 0.5,
+        )
+        .round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, fg);
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
+    response
+}
+
+/// Return a single-elevation card [`Frame`] with a 1 px hairline border.
+pub fn surface_card(ctx: &egui::Context) -> Frame {
+    let p = palette_for(ctx);
+    Frame::NONE
+        .fill(p.card_bg)
+        .stroke(Stroke::new(1.0, p.hairline_solid))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
+        .inner_margin(Margin::same(SPACE_4 as i8))
+        .shadow(Shadow::NONE)
+}
+
+/// Return the standard [`Frame`] for modal dialogs (`20 pt` inner margin, `12 pt` radius).
+pub fn modal_frame(ctx: &egui::Context) -> Frame {
+    let p = palette_for(ctx);
+    Frame::NONE
+        .fill(p.card_bg)
+        .stroke(Stroke::new(1.0, p.hairline_solid))
+        .corner_radius(CornerRadius::same(RADIUS_MODAL))
+        .inner_margin(Margin::same(SPACE_5 as i8))
+        .shadow(Shadow::NONE)
+}
+
+/// Draw an uppercase muted section header (`11 pt`, `Geist Medium`).
+pub fn section_header(ui: &mut Ui, title: &str) -> Response {
+    let p = palette_for(ui.ctx());
+    let upper = title.to_uppercase();
+    let font_id = medium_font(FONT_SIZE_SMALL);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(upper.clone(), font_id, p.text_muted);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let text_pos = rect.min.round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, p.text_muted);
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), upper.as_str()));
+    response
+}
+
+/// Draw a full-width 1 px horizontal hairline divider.
+pub fn hairline_separator(ui: &mut Ui) -> Response {
+    let p = palette_for(ui.ctx());
+    let width = if ui.is_sizing_pass() {
+        0.0
+    } else {
+        sanitize_dim(ui.available_size_before_wrap().x)
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+
+    if ui.is_rect_visible(rect) && rect.width() > 0.0 {
+        let painter = ui.painter();
+        let y = painter.round_to_pixel_center(rect.center().y);
+        painter.hline(rect.x_range(), y, Stroke::new(1.0, p.hairline));
+    }
+
+    response
+}
+
+/// Draw a 1 px vertical hairline divider with `height` logical points.
+pub fn vertical_hairline(ui: &mut Ui, height: f32) -> Response {
+    let p = palette_for(ui.ctx());
+    let h = sanitize_dim(height);
+    let (rect, response) = ui.allocate_exact_size(vec2(1.0, h), Sense::hover());
+
+    if ui.is_rect_visible(rect) && rect.height() > 0.0 {
+        let painter = ui.painter();
+        let x = painter.round_to_pixel_center(rect.center().x);
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, p.hairline));
+    }
+
+    response
+}
+
+/// Draw a button that cycles [`ThemePreference`] through `System`, `Dark`, and `Light`.
+pub fn theme_toggle_button(ui: &mut Ui) -> Response {
+    let pref = current_preference(ui.ctx());
+    let response = secondary_button_sized(ui, pref.label(), vec2(0.0, COMPACT_CONTROL_HEIGHT))
+        .on_hover_text(pref.tooltip());
+    if response.clicked() {
+        pref.next().apply(ui.ctx());
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, Color32, RawInput, Shadow, Stroke, Theme, ViewportCommand};
+
+    use super::*;
+
+    fn srgb_channel_to_linear(channel: u8) -> f64 {
+        let s = f64::from(channel) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance(color: Color32) -> f64 {
+        let r = srgb_channel_to_linear(color.r());
+        let g = srgb_channel_to_linear(color.g());
+        let b = srgb_channel_to_linear(color.b());
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    fn contrast_ratio(fg: Color32, bg: Color32) -> f64 {
+        let l1 = relative_luminance(fg);
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn assert_contrast(name: &str, fg: Color32, bg: Color32, min_ratio: f64) {
+        let ratio = contrast_ratio(fg, bg);
+        assert!(
+            ratio >= min_ratio,
+            "{name} contrast {ratio:.2}:1 is below {min_ratio:.2}:1"
+        );
+    }
+
+    #[test]
+    fn dark_palette_meets_wcag_contrast_targets() {
+        let p = &DARK_PALETTE;
+        assert_contrast("dark primary on app_bg", p.text_primary, p.app_bg, 7.0);
+        assert_contrast("dark primary on panel_bg", p.text_primary, p.panel_bg, 7.0);
+        assert_contrast("dark primary on card_bg", p.text_primary, p.card_bg, 7.0);
+        assert_contrast(
+            "dark primary on recessed_well",
+            p.text_primary,
+            p.recessed_well,
+            7.0,
+        );
+        assert_contrast("dark primary on input_bg", p.text_primary, p.input_bg, 7.0);
+        assert_contrast("dark primary on key_fill", p.text_primary, p.key_fill, 7.0);
+        assert_contrast(
+            "dark primary on key_hover",
+            p.text_primary,
+            p.key_hover,
+            7.0,
+        );
+        assert_contrast(
+            "dark primary on key_press",
+            p.text_primary,
+            p.key_press,
+            7.0,
+        );
+
+        assert_contrast(
+            "dark secondary on panel_bg",
+            p.text_secondary,
+            p.panel_bg,
+            7.0,
+        );
+        assert_contrast(
+            "dark secondary on card_bg",
+            p.text_secondary,
+            p.card_bg,
+            7.0,
+        );
+        assert_contrast(
+            "dark secondary on chip_fill",
+            p.text_secondary,
+            p.chip_fill,
+            4.5,
+        );
+        assert_contrast("dark muted on panel_bg", p.text_muted, p.panel_bg, 4.5);
+        assert_contrast("dark muted on card_bg", p.text_muted, p.card_bg, 4.5);
+
+        assert_contrast("dark on_primary rest", p.on_primary, p.primary, 4.5);
+        assert_contrast("dark on_primary hover", p.on_primary, p.primary_hover, 4.5);
+        assert_contrast("dark on_primary press", p.on_primary, p.primary_press, 7.0);
+
+        assert_contrast("dark accent on panel_bg", p.accent_text, p.panel_bg, 7.0);
+        assert_contrast("dark accent on card_bg", p.accent_text, p.card_bg, 7.0);
+        assert_contrast(
+            "dark accent on accent_fill",
+            p.accent_text,
+            p.accent_fill,
+            7.0,
+        );
+        assert_contrast(
+            "dark accent on accent_press_fill",
+            p.accent_text,
+            p.accent_press_fill,
+            7.0,
+        );
+
+        assert_contrast("dark success pill", p.success_fg, p.success_bg, 7.0);
+        assert_contrast("dark warning pill", p.warning_fg, p.warning_bg, 7.0);
+        assert_contrast("dark danger rest", p.danger_fg, p.danger_bg, 7.0);
+        assert_contrast("dark danger hover", p.danger_fg, p.danger_hover, 7.0);
+        assert_contrast("dark danger press", p.danger_fg, p.danger_press, 7.0);
+        assert_contrast("dark danger on panel_bg", p.danger_fg, p.panel_bg, 7.0);
+        assert_contrast("dark danger on card_bg", p.danger_fg, p.card_bg, 7.0);
+
+        assert_contrast("dark HUD warning", p.hud_warning_fg, p.hud_warning_bg, 7.0);
+        assert_contrast(
+            "dark video primary",
+            p.video_text_primary,
+            p.video_backdrop,
+            7.0,
+        );
+        assert_contrast(
+            "dark video secondary",
+            p.video_text_secondary,
+            p.video_backdrop,
+            7.0,
+        );
+        assert_contrast(
+            "dark video muted",
+            p.video_text_muted,
+            p.video_backdrop,
+            4.5,
+        );
+    }
+
+    #[test]
+    fn light_palette_meets_wcag_contrast_targets() {
+        let p = &LIGHT_PALETTE;
+        assert_contrast("light primary on app_bg", p.text_primary, p.app_bg, 7.0);
+        assert_contrast("light primary on panel_bg", p.text_primary, p.panel_bg, 7.0);
+        assert_contrast("light primary on card_bg", p.text_primary, p.card_bg, 7.0);
+        assert_contrast(
+            "light primary on recessed_well",
+            p.text_primary,
+            p.recessed_well,
+            7.0,
+        );
+        assert_contrast("light primary on input_bg", p.text_primary, p.input_bg, 7.0);
+        assert_contrast("light primary on key_fill", p.text_primary, p.key_fill, 7.0);
+        assert_contrast(
+            "light primary on key_hover",
+            p.text_primary,
+            p.key_hover,
+            7.0,
+        );
+        assert_contrast(
+            "light primary on key_press",
+            p.text_primary,
+            p.key_press,
+            7.0,
+        );
+
+        assert_contrast(
+            "light secondary on card_bg",
+            p.text_secondary,
+            p.card_bg,
+            7.0,
+        );
+        assert_contrast(
+            "light secondary on panel_bg",
+            p.text_secondary,
+            p.panel_bg,
+            4.5,
+        );
+        assert_contrast(
+            "light secondary on chip_fill",
+            p.text_secondary,
+            p.chip_fill,
+            4.5,
+        );
+        assert_contrast("light muted on card_bg", p.text_muted, p.card_bg, 4.5);
+        assert_contrast("light muted on panel_bg", p.text_muted, p.panel_bg, 4.5);
+
+        assert_contrast("light on_primary rest", p.on_primary, p.primary, 4.5);
+        assert_contrast("light on_primary hover", p.on_primary, p.primary_hover, 7.0);
+        assert_contrast("light on_primary press", p.on_primary, p.primary_press, 7.0);
+
+        assert_contrast("light accent on card_bg", p.accent_text, p.card_bg, 7.0);
+        assert_contrast("light accent on panel_bg", p.accent_text, p.panel_bg, 4.5);
+        assert_contrast(
+            "light accent on accent_fill",
+            p.accent_text,
+            p.accent_fill,
+            4.5,
+        );
+        assert_contrast(
+            "light accent on accent_press_fill",
+            p.accent_text,
+            p.accent_press_fill,
+            4.5,
+        );
+
+        assert_contrast("light success pill", p.success_fg, p.success_bg, 4.5);
+        assert_contrast("light warning pill", p.warning_fg, p.warning_bg, 4.5);
+        assert_contrast("light danger rest", p.danger_fg, p.danger_bg, 4.5);
+        assert_contrast("light danger hover", p.danger_fg, p.danger_hover, 4.5);
+        assert_contrast("light danger press", p.danger_fg, p.danger_press, 4.5);
+        assert_contrast("light danger on panel_bg", p.danger_fg, p.panel_bg, 4.5);
+        assert_contrast("light danger on card_bg", p.danger_fg, p.card_bg, 4.5);
+
+        assert_contrast("light HUD warning", p.hud_warning_fg, p.hud_warning_bg, 7.0);
+        assert_contrast(
+            "light video primary",
+            p.video_text_primary,
+            p.video_backdrop,
+            7.0,
+        );
+        assert_contrast(
+            "light video secondary",
+            p.video_text_secondary,
+            p.video_backdrop,
+            7.0,
+        );
+        assert_contrast(
+            "light video muted",
+            p.video_text_muted,
+            p.video_backdrop,
+            4.5,
+        );
+    }
+
+    #[test]
+    fn theme_preference_cycles_and_syncs_window_theme() {
+        assert_eq!(ThemePreference::default(), ThemePreference::System);
+        assert_eq!(ThemePreference::System.next(), ThemePreference::Dark);
+        assert_eq!(ThemePreference::Dark.next(), ThemePreference::Light);
+        assert_eq!(ThemePreference::Light.next(), ThemePreference::System);
+
+        assert_eq!(ThemePreference::System.label(), "System");
+        assert_eq!(ThemePreference::Dark.label(), "Dark");
+        assert_eq!(ThemePreference::Light.label(), "Light");
+
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert_eq!(current_preference(&ctx), ThemePreference::System);
+
+        for (pref, expected_theme, expected_cmd) in [
+            (ThemePreference::Dark, Theme::Dark, egui::SystemTheme::Dark),
+            (
+                ThemePreference::Light,
+                Theme::Light,
+                egui::SystemTheme::Light,
+            ),
+            (
+                ThemePreference::System,
+                Theme::Dark,
+                egui::SystemTheme::SystemDefault,
+            ),
+        ] {
+            pref.apply(&ctx);
+            assert_eq!(current_preference(&ctx), pref);
+            assert_eq!(ctx.theme(), expected_theme);
+            assert_eq!(palette_for(&ctx), palette(expected_theme));
+
+            let mut output = ctx.run_ui(RawInput::default(), |_ui| {});
+            let commands = &output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .expect("root viewport output must exist")
+                .commands;
+            assert!(
+                commands
+                    .iter()
+                    .any(|cmd| *cmd == ViewportCommand::SetTheme(expected_cmd)),
+                "preference {pref:?} must emit SetTheme({expected_cmd:?}), got {commands:?}"
+            );
+            output.textures_delta.clear();
+        }
+
+        // The System preference follows the system theme from RawInput.
+        let mut raw = RawInput {
+            system_theme: Some(Theme::Light),
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(raw.clone(), |ui| {
+            assert_eq!(ui.ctx().theme(), Theme::Light);
+            assert_eq!(palette_for(ui.ctx()), &LIGHT_PALETTE);
+        });
+        output.textures_delta.clear();
+
+        raw.system_theme = Some(Theme::Dark);
+        let mut output = ctx.run_ui(raw, |ui| {
+            assert_eq!(ui.ctx().theme(), Theme::Dark);
+            assert_eq!(palette_for(ui.ctx()), &DARK_PALETTE);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn install_registers_dark_and_light_styles_with_scale_and_controls() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        for theme in [Theme::Dark, Theme::Light] {
+            let style = ctx.style_of(theme);
+            let p = palette(theme);
+
+            assert_eq!(style.visuals.dark_mode, theme == Theme::Dark);
+            assert_eq!(style.visuals.panel_fill, p.panel_bg);
+            assert_eq!(style.visuals.window_fill, p.card_bg);
+            assert_eq!(style.visuals.text_edit_bg_color, Some(p.input_bg));
+            assert_eq!(style.visuals.text_cursor.stroke.color, p.accent_text);
+            assert_eq!(
+                style.visuals.ime_composition.active_underline_stroke.color,
+                p.accent_text
+            );
+            assert_eq!(style.visuals.code.bg_color, p.chip_fill);
+            assert_eq!(
+                style.visuals.code.corner_radius,
+                CornerRadius::same(RADIUS_CHIP)
+            );
+            assert_contrast(
+                "text cursor on input_bg",
+                style.visuals.text_cursor.stroke.color,
+                p.input_bg,
+                7.0,
+            );
+            assert!(style.visuals.slider_trailing_fill);
+            assert_eq!(style.visuals.handle_shape, HandleShape::Circle);
+            assert_eq!(
+                style.visuals.interact_cursor,
+                Some(CursorIcon::PointingHand)
+            );
+            assert!((0.12..=0.18).contains(&style.animation_time));
+
+            assert_eq!(
+                style.text_styles.get(&TextStyle::Heading),
+                Some(&FontId::new(FONT_SIZE_HEADING, fonts::semibold_family()))
+            );
+            assert_eq!(
+                style.text_styles.get(&subheading_style()),
+                Some(&FontId::new(FONT_SIZE_SUBHEADING, fonts::semibold_family()))
+            );
+            assert_eq!(
+                style.text_styles.get(&TextStyle::Body),
+                Some(&FontId::new(FONT_SIZE_BODY, FontFamily::Proportional))
+            );
+            assert_eq!(
+                style.text_styles.get(&TextStyle::Button),
+                Some(&FontId::new(FONT_SIZE_BUTTON, fonts::medium_family()))
+            );
+            assert_eq!(
+                style.text_styles.get(&TextStyle::Monospace),
+                Some(&FontId::new(FONT_SIZE_MONOSPACE, FontFamily::Monospace))
+            );
+            assert_eq!(
+                style.text_styles.get(&TextStyle::Small),
+                Some(&FontId::new(FONT_SIZE_SMALL, FontFamily::Proportional))
+            );
+
+            for widget in [
+                style.visuals.widgets.noninteractive,
+                style.visuals.widgets.inactive,
+                style.visuals.widgets.hovered,
+                style.visuals.widgets.active,
+                style.visuals.widgets.open,
+            ] {
+                assert_eq!(widget.expansion, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn frames_use_single_elevation_and_all_primitives_render_in_both_themes() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            pref.apply(&ctx);
+            let card = surface_card(&ctx);
+            assert_eq!(card.shadow, Shadow::NONE);
+            assert_ne!(card.stroke, Stroke::NONE);
+
+            let modal = modal_frame(&ctx);
+            assert_eq!(modal.shadow, Shadow::NONE);
+            assert_ne!(modal.stroke, Stroke::NONE);
+            assert_eq!(modal.inner_margin, Margin::same(SPACE_5 as i8));
+            assert_eq!(modal.corner_radius, CornerRadius::same(RADIUS_MODAL));
+
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    surface_card(ui.ctx()).show(ui, |ui| {
+                        let header = section_header(ui, "Remote");
+                        assert!(header.rect.width() > 0.0 && header.rect.height() > 0.0);
+
+                        let sep = hairline_separator(ui);
+                        assert_eq!(sep.rect.height(), 1.0);
+
+                        let vsep = vertical_hairline(ui, 16.0);
+                        assert_eq!(vsep.rect.width(), 1.0);
+                        assert_eq!(vsep.rect.height(), 16.0);
+
+                        let primary = primary_button(ui, "Check and save");
+                        assert_eq!(primary.rect.height(), CONTROL_HEIGHT);
+
+                        let secondary = secondary_button(ui, "Refresh");
+                        assert_eq!(secondary.rect.height(), CONTROL_HEIGHT);
+
+                        let outline = outline_accent_button(ui, "Attach");
+                        assert_eq!(outline.rect.height(), CONTROL_HEIGHT);
+
+                        let danger = danger_button(ui, "Stop");
+                        assert_eq!(danger.rect.height(), CONTROL_HEIGHT);
+
+                        let empty_btn = secondary_button(ui, "");
+                        assert_eq!(empty_btn.rect.height(), CONTROL_HEIGHT);
+
+                        ui.add_enabled_ui(false, |ui| {
+                            let disabled = primary_button(ui, "Disabled");
+                            assert!(!disabled.clicked());
+                        });
+
+                        for tone in [
+                            StatusTone::Neutral,
+                            StatusTone::Accent,
+                            StatusTone::Success,
+                            StatusTone::Warning,
+                            StatusTone::Danger,
+                        ] {
+                            let pill = status_pill(ui, tone, "Ready", true);
+                            assert!(pill.rect.width() > 0.0 && pill.rect.height() == 20.0);
+                            let mono = mono_status_pill(ui, tone, "USD 0.04", false);
+                            assert!(mono.rect.width() > 0.0 && mono.rect.height() == 20.0);
+                        }
+
+                        let stb = chip_badge(ui, "stb", false);
+                        assert!(stb.rect.width() > 0.0 && stb.rect.height() == 18.0);
+                        let fw = chip_badge(ui, "v16.1.4", true);
+                        assert!(fw.rect.width() > 0.0 && fw.rect.height() == 18.0);
+
+                        let toggle = theme_toggle_button(ui);
+                        assert!(
+                            toggle.rect.width() > 0.0
+                                && toggle.rect.height() == COMPACT_CONTROL_HEIGHT
+                        );
+
+                        let mut level = 75_u8;
+                        let slider = accent_slider(
+                            ui,
+                            egui::Slider::new(&mut level, 0..=100).show_value(false),
+                        );
+                        assert!(slider.rect.width() > 0.0 && slider.rect.height() > 0.0);
+
+                        let icon_btn = icon_button(
+                            ui,
+                            ButtonKind::Primary,
+                            "New device",
+                            "New device",
+                            vec2(0.0, CONTROL_HEIGHT),
+                            14.0,
+                            |painter, rect, color| {
+                                painter.circle_filled(rect.center(), rect.width() * 0.25, color);
+                            },
+                        );
+                        assert_eq!(icon_btn.rect.height(), CONTROL_HEIGHT);
+
+                        let square_icon_btn = icon_button(
+                            ui,
+                            ButtonKind::Secondary,
+                            "",
+                            "Icon action",
+                            vec2(COMPACT_CONTROL_HEIGHT, COMPACT_CONTROL_HEIGHT),
+                            14.0,
+                            |painter, rect, color| {
+                                painter.circle_filled(rect.center(), rect.width() * 0.25, color);
+                            },
+                        );
+                        assert_eq!(
+                            square_icon_btn.rect.size(),
+                            vec2(COMPACT_CONTROL_HEIGHT, COMPACT_CONTROL_HEIGHT)
+                        );
+
+                        let blended = animate_color(
+                            ui.ctx(),
+                            Id::unique("test-blend"),
+                            true,
+                            Color32::BLACK,
+                            Color32::WHITE,
+                        );
+                        assert_eq!(blended, Color32::WHITE);
+                    });
+                });
+            });
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn theme_toggle_button_cycles_on_click() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+        assert_eq!(current_preference(&ctx), ThemePreference::System);
+
+        let mut button_center = pos2(0.0, 0.0);
+        let mut first = ctx.run_ui(RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                button_center = theme_toggle_button(ui).rect.center();
+            });
+        });
+        first.textures_delta.clear();
+
+        for expected in [
+            ThemePreference::Dark,
+            ThemePreference::Light,
+            ThemePreference::System,
+        ] {
+            let press = RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(button_center),
+                    egui::Event::PointerButton {
+                        pos: button_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            };
+            let mut down_out = ctx.run_ui(press, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = theme_toggle_button(ui);
+                });
+            });
+            down_out.textures_delta.clear();
+
+            let release = RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(button_center),
+                    egui::Event::PointerButton {
+                        pos: button_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            };
+            let mut up_out = ctx.run_ui(release, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    button_center = theme_toggle_button(ui).rect.center();
+                });
+            });
+            up_out.textures_delta.clear();
+            assert_eq!(current_preference(&ctx), expected);
+            assert!(
+                up_out
+                    .viewport_output
+                    .get(&egui::ViewportId::ROOT)
+                    .expect("root viewport output must exist")
+                    .repaint_delay
+                    .is_zero(),
+                "theme toggle click must request an immediate repaint"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_focus_draws_inset_ring_and_buttons_sanitize_invalid_sizes() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            pref.apply(&ctx);
+            let mut primary_id = None;
+            let mut pre = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    primary_id = Some(primary_button(ui, "Start").id);
+                });
+            });
+            pre.textures_delta.clear();
+
+            ctx.memory_mut(|m| m.request_focus(primary_id.expect("primary id must exist")));
+            let mut focused = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r = primary_button(ui, "Start");
+                    assert!(r.has_focus());
+
+                    // A zero or non-finite icon_size must not add an extra icon gap.
+                    let plain = secondary_button(ui, "Refresh");
+                    for bad_icon_size in [0.0_f32, -8.0, f32::NAN, f32::INFINITY] {
+                        let with_zero_icon = icon_button(
+                            ui,
+                            ButtonKind::Secondary,
+                            "Refresh",
+                            "Refresh",
+                            vec2(0.0, CONTROL_HEIGHT),
+                            bad_icon_size,
+                            |_, _, _| panic!("icon painter must not run for invalid icon size"),
+                        );
+                        assert!(
+                            (with_zero_icon.rect.width() - plain.rect.width()).abs() < 0.01,
+                            "invalid icon_size {bad_icon_size} added extra width"
+                        );
+                    }
+
+                    // Helpers replace non-finite sizes and hairline heights with zero.
+                    let sanitized = secondary_button_sized(ui, "OK", vec2(f32::INFINITY, f32::NAN));
+                    assert!(sanitized.rect.is_finite() && sanitized.rect.width() > 0.0);
+                    let nan_line = vertical_hairline(ui, f32::NAN);
+                    assert_eq!(nan_line.rect.height(), 0.0);
+                    let inf_line = vertical_hairline(ui, f32::INFINITY);
+                    assert_eq!(inf_line.rect.height(), 0.0);
+                });
+            });
+            // Check that the focused primary button paints one inner focus ring.
+            let mut inset_ring_count = 0;
+            for clipped in &focused.shapes {
+                if let egui::Shape::Rect(rect_shape) = &clipped.shape
+                    && rect_shape.fill == Color32::TRANSPARENT
+                    && rect_shape.stroke == Stroke::new(FOCUS_STROKE_WIDTH, Color32::WHITE)
+                {
+                    inset_ring_count += 1;
+                }
+            }
+            assert_eq!(
+                inset_ring_count, 1,
+                "focused primary button in {pref:?} must draw an inset high-contrast focus ring"
+            );
+            focused.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn accent_slider_keeps_readable_selection_contrast_in_both_themes() {
+        for (theme, p) in [(Theme::Dark, &DARK_PALETTE), (Theme::Light, &LIGHT_PALETTE)] {
+            let is_dark = theme == Theme::Dark;
+            let accent_fill = if is_dark { p.accent_text } else { p.primary };
+            let selection_fg = if is_dark {
+                p.video_backdrop
+            } else {
+                p.on_primary
+            };
+            assert_contrast(
+                "accent_slider drag value selection",
+                selection_fg,
+                accent_fill,
+                4.5,
+            );
+        }
+
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            pref.apply(&ctx);
+            let mut level = 50_u8;
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r = accent_slider(ui, egui::Slider::new(&mut level, 0..=100));
+                    assert!(r.rect.width() > 0.0 && r.rect.height() > 0.0);
+                });
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn hairline_separator_respects_modal_sizing_pass() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..RawInput::default()
+        };
+        let mut last_modal_width = 0.0_f32;
+        let mut last_sep_width = 0.0_f32;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| {
+                let modal = egui::Modal::new(Id::unique("modal-hairline-test"))
+                    .frame(modal_frame(ui.ctx()))
+                    .show(ui.ctx(), |ui| {
+                        ui.label("Short modal title");
+                        last_sep_width = hairline_separator(ui).rect.width();
+                        let _ = primary_button(ui, "OK");
+                    });
+                last_modal_width = modal.response.rect.width();
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            last_modal_width > 0.0 && last_modal_width < 300.0,
+            "modal must fit its content width, got {last_modal_width}"
+        );
+        assert!(
+            last_sep_width > 0.0 && last_sep_width <= last_modal_width,
+            "separator width {last_sep_width} must fill the modal inner width {last_modal_width}"
+        );
+    }
+}

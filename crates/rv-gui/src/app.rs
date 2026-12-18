@@ -34,6 +34,7 @@ use crate::stats::{
 use crate::status::{
     DeviceFacts, HELP_TEXT, close_text, runtime_warning, status_line, video_area_text, video_label,
 };
+use crate::theme;
 use crate::video::VideoTexture;
 use crate::{GuiInputs, GuiOutcome, SessionHook, WindowOptions};
 
@@ -188,6 +189,7 @@ impl RvApp {
         outcome: Arc<Mutex<OutcomeSlot>>,
     ) -> Self {
         crate::fonts::install(&cc.egui_ctx);
+        theme::install(&cc.egui_ctx);
 
         let repaint_ctx = cc.egui_ctx.clone();
         let notify = Arc::new(move || repaint_ctx.request_repaint());
@@ -747,7 +749,7 @@ impl RvApp {
             }
             if let Some(error) = &self.token_error {
                 ui.add_space(8.0);
-                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+                ui.colored_label(theme::palette_for(ui.ctx()).danger_fg, error);
             }
         });
     }
@@ -772,17 +774,24 @@ impl RvApp {
             });
             ui.separator();
 
+            let palette = theme::palette_for(ui.ctx());
             if let Some(error) = &self.devices_error {
-                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+                ui.colored_label(palette.danger_fg, error);
                 ui.add_space(4.0);
             }
             if let Some(message) = &self.message {
-                let color = if message.is_error {
-                    egui::Color32::from_rgb(220, 80, 80)
+                let (fill, text_color) = if message.is_error {
+                    (palette.danger_bg, palette.danger_fg)
                 } else {
-                    egui::Color32::LIGHT_GREEN
+                    (palette.success_bg, palette.success_fg)
                 };
-                ui.colored_label(color, &message.text);
+                egui::Frame::NONE
+                    .fill(fill)
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.colored_label(text_color, &message.text);
+                    });
                 ui.add_space(4.0);
             }
 
@@ -1016,8 +1025,9 @@ impl RvApp {
         let mut dropped_zip: Option<PathBuf> = None;
         let mut bad_drop = false;
 
+        let palette = theme::palette_for(ctx);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+            .frame(egui::Frame::NONE.fill(palette.video_backdrop))
             .show(ui, |ui| {
                 if let Some(view) = view
                     && let Some(warning) = runtime_warning(view)
@@ -1031,7 +1041,7 @@ impl RvApp {
                     }
                     if self.dismissed_warning.is_none() {
                         egui::Frame::NONE
-                            .fill(egui::Color32::from_rgb(204, 153, 0))
+                            .fill(palette.hud_warning_bg)
                             .inner_margin(egui::Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -1045,7 +1055,7 @@ impl RvApp {
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
                                                     ui.colored_label(
-                                                        egui::Color32::BLACK,
+                                                        palette.hud_warning_fg,
                                                         &warning,
                                                     );
                                                 },
@@ -1058,17 +1068,17 @@ impl RvApp {
                 }
 
                 if let Some(message) = &self.message {
-                    let fill = if message.is_error {
-                        egui::Color32::from_rgb(130, 30, 30)
+                    let (fill, text_color) = if message.is_error {
+                        (palette.danger_bg, palette.danger_fg)
                     } else {
-                        egui::Color32::from_rgb(40, 40, 40)
+                        (palette.card_bg, palette.text_primary)
                     };
                     egui::Frame::NONE
                         .fill(fill)
                         .inner_margin(egui::Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.colored_label(egui::Color32::WHITE, &message.text);
+                            ui.colored_label(text_color, &message.text);
                         });
                 }
 
@@ -1103,7 +1113,7 @@ impl RvApp {
                     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
                     if hovering {
                         ui.painter()
-                            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(180));
+                            .rect_filled(rect, 0.0, palette.drop_overlay_scrim);
                         draw_centered_message(
                             ui,
                             rect,
@@ -1185,6 +1195,7 @@ impl RvApp {
     fn draw_dialog(&mut self, ctx: &egui::Context) {
         let mut event: Option<DialogEvent> = None;
         let default_start = self.defaults.start.clone();
+        let error_color = theme::palette_for(ctx).danger_fg;
 
         match self.dialog.as_mut() {
             Some(Dialog::NewDevice {
@@ -1206,7 +1217,7 @@ impl RvApp {
                         ui.radio_value(kind, String::from("tv"), "tv");
                     });
                     if let Some(text) = error.as_deref() {
-                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                        ui.colored_label(error_color, text);
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1237,7 +1248,7 @@ impl RvApp {
                     match choices.as_ref() {
                         None => {
                             if let Some(text) = error.as_deref() {
-                                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                                ui.colored_label(error_color, text);
                             } else {
                                 ui.label("Wait for the snapshots and firmware.");
                             }
@@ -1280,7 +1291,7 @@ impl RvApp {
                                 ui.text_edit_singleline(&mut form.max_runtime);
                             });
                             if let Some(text) = error.as_deref() {
-                                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                                ui.colored_label(error_color, text);
                             }
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -1342,7 +1353,7 @@ impl RvApp {
                         ui.text_edit_singleline(path);
                     });
                     if let Some(text) = error.as_deref() {
-                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                        ui.colored_label(error_color, text);
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1382,7 +1393,7 @@ impl RvApp {
                         ui.text_edit_singleline(name);
                     });
                     if let Some(text) = error.as_deref() {
-                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                        ui.colored_label(error_color, text);
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1621,24 +1632,25 @@ fn draw_centered_message(
     extra: Option<&str>,
     help: Option<&str>,
 ) {
+    let palette = theme::palette_for(ui.ctx());
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
             ui.add_space((rect.height() * 0.35).max(16.0));
             ui.colored_label(
-                egui::Color32::WHITE,
+                palette.video_text_primary,
                 egui::RichText::new(title).size(22.0).strong(),
             );
             if !detail.is_empty() {
                 ui.add_space(6.0);
-                ui.colored_label(egui::Color32::LIGHT_GRAY, detail);
+                ui.colored_label(palette.video_text_secondary, detail);
             }
             if let Some(extra) = extra {
                 ui.add_space(6.0);
-                ui.colored_label(egui::Color32::LIGHT_GRAY, extra);
+                ui.colored_label(palette.video_text_secondary, extra);
             }
             if let Some(help) = help {
                 ui.add_space(16.0);
-                ui.colored_label(egui::Color32::GRAY, help);
+                ui.colored_label(palette.video_text_muted, help);
             }
         });
     });
