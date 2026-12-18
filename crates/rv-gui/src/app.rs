@@ -187,6 +187,8 @@ impl RvApp {
         window: WindowOptions,
         outcome: Arc<Mutex<OutcomeSlot>>,
     ) -> Self {
+        crate::fonts::install(&cc.egui_ctx);
+
         let repaint_ctx = cc.egui_ctx.clone();
         let notify = Arc::new(move || repaint_ctx.request_repaint());
 

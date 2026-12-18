@@ -185,12 +185,14 @@ cmd_macos() {
     local icns="${repo_root}/packaging/macos/roku-vision.icns"
     local license_mit="${repo_root}/LICENSE-MIT"
     local license_apache="${repo_root}/LICENSE-APACHE"
+    local font_license="${repo_root}/crates/rv-gui/assets/fonts/OFL.txt"
     local readme="${repo_root}/README.md"
 
     require_file "Info.plist template" "${plist_in}"
     require_file "icon file" "${icns}"
     require_file "license file" "${license_mit}"
     require_file "license file" "${license_apache}"
+    require_file "font license file" "${font_license}"
     require_file "README file" "${readme}"
 
     if [ "${no_sign}" -eq 0 ]; then
@@ -219,6 +221,7 @@ cmd_macos() {
     cp "${icns}" "${app_dir}/Contents/Resources/roku-vision.icns"
     cp "${license_mit}" "${app_dir}/Contents/Resources/LICENSE-MIT"
     cp "${license_apache}" "${app_dir}/Contents/Resources/LICENSE-APACHE"
+    cp "${font_license}" "${app_dir}/Contents/Resources/FONT-LICENSE-OFL-1.1.txt"
     cp "${readme}" "${app_dir}/Contents/Resources/README.md"
 
     if [ -n "${notices}" ]; then
@@ -346,10 +349,12 @@ cmd_windows() {
 
     local license_mit="${repo_root}/LICENSE-MIT"
     local license_apache="${repo_root}/LICENSE-APACHE"
+    local font_license="${repo_root}/crates/rv-gui/assets/fonts/OFL.txt"
     local readme="${repo_root}/README.md"
 
     require_file "license file" "${license_mit}"
     require_file "license file" "${license_apache}"
+    require_file "font license file" "${font_license}"
     require_file "README file" "${readme}"
 
     local zip_tool=""
@@ -379,6 +384,7 @@ cmd_windows() {
     cp "${launcher_bin}" "${stage_dir}/roku-vision-window.exe"
     cp "${license_mit}" "${stage_dir}/LICENSE-MIT"
     cp "${license_apache}" "${stage_dir}/LICENSE-APACHE"
+    cp "${font_license}" "${stage_dir}/FONT-LICENSE-OFL-1.1.txt"
     cp "${readme}" "${stage_dir}/README.md"
 
     if [ -n "${notices}" ]; then

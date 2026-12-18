@@ -4,6 +4,7 @@
 mod app;
 pub mod audio;
 mod controller;
+pub mod fonts;
 pub mod keymap;
 pub mod layout;
 pub mod panel;
