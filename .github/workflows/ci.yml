@@ -84,6 +84,13 @@ jobs:
       - name: Run the gates
         run: scripts/gates.sh
 
+      # The values tell if the free disk step is necessary.
+      - name: Show the disk use
+        if: always()
+        run: |
+          df -h /
+          du -sh target 2>/dev/null || true
+
   windows-build:
     name: Build the Windows tests (Linux)
     runs-on: ubuntu-latest
@@ -95,6 +102,8 @@ jobs:
       XWIN_ARCH: x86_64
       XWIN_SDK_VERSION: "10.0.26100"
       XWIN_CRT_VERSION: "14.44.17.14"
+      # The archive has no PDB files, so debug info only fills the disk and makes the link slow.
+      CARGO_PROFILE_DEV_DEBUG: "0"
 
     steps:
       - name: Check out the repository
@@ -119,8 +128,10 @@ jobs:
           cache-on-failure: true
 
       # The Microsoft CRT and SDK download is about 1 GB.
-      - name: Cache the Windows CRT and SDK
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Save it at once after the download, so a later failure does not lose it.
+      - name: Restore the Windows CRT and SDK
+        id: xwin-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/cargo-xwin
           key: xwin-${{ env.XWIN_SDK_VERSION }}-${{ env.XWIN_CRT_VERSION }}-${{ env.XWIN_ARCH }}
@@ -130,8 +141,18 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146,cargo-xwin@0.25.0
 
+      # rustc gives `/DEBUG` to the linker also with no debug info, so stop PDB output here.
       - name: Prepare the cross build
-        run: cargo xwin env --target x86_64-pc-windows-msvc > "$RUNNER_TEMP/xwin-env.sh"
+        run: |
+          cargo xwin env --target x86_64-pc-windows-msvc > "$RUNNER_TEMP/xwin-env.sh"
+          echo 'export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -Clink-arg=/DEBUG:NONE"' >> "$RUNNER_TEMP/xwin-env.sh"
+
+      - name: Save the Windows CRT and SDK
+        if: steps.xwin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-${{ env.XWIN_SDK_VERSION }}-${{ env.XWIN_CRT_VERSION }}-${{ env.XWIN_ARCH }}
 
       - name: Build and archive the Windows tests
         run: |
@@ -154,6 +175,13 @@ jobs:
         run: |
           source "$RUNNER_TEMP/xwin-env.sh"
           cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+
+      # The values tell if the free disk step is necessary.
+      - name: Show the disk use
+        if: always()
+        run: |
+          df -h /
+          du -sh target ~/.cache/cargo-xwin 2>/dev/null || true
 
   windows-test:
     name: Test (Windows)
