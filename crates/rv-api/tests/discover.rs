@@ -176,7 +176,7 @@ async fn live_instances_keeps_file_when_host_times_out() {
         assert_eq!(notices[0].code, NoticeCode::StaleInstance);
         assert_eq!(
             notices[0].message,
-            "the host of device 42 did not answer in 2 s"
+            "the host of device 42 did not answer in 5 s"
         );
 
         accept_task.abort();

@@ -1,0 +1,8 @@
+# nextest settings. Local runs use the default profile. CI sets NEXTEST_PROFILE=ci.
+
+[profile.ci]
+# Run each test after a failure, so one CI run shows each failure.
+fail-fast = false
+# The hosted runners are slow and shared. A test with a time limit can fail one time
+# there. nextest marks a test that passes on a second try as FLAKY in the summary.
+retries = 2

@@ -414,7 +414,11 @@ impl ApiClient {
     }
 
     fn map_transport(&self, err: &reqwest::Error) -> Error {
-        if err.is_timeout() {
+        // A host that runs completes the TCP connect even when it is busy, because the
+        // system accepts the connection for it. Thus a connect that reaches its time limit
+        // means that no host listens. On Windows, a connect to a closed local port reports
+        // the refusal only after about 2 s, so it arrives as a connect timeout.
+        if err.is_timeout() && !err.is_connect() {
             Error::new(
                 ErrorKind::TimeLimit,
                 format!("the request to {} reached its time limit", self.base_url),

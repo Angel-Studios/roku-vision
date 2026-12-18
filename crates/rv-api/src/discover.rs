@@ -8,7 +8,11 @@ use crate::client::ApiClient;
 use crate::instance::{InstanceDir, InstanceFile};
 
 /// The health check timeout used during host discovery.
-pub const HEALTH_LIMIT: Duration = Duration::from_secs(2);
+///
+/// The limit is longer than the connect limit of the client (2 s). Thus a host that does
+/// not listen gives `unavailable` (a stale file), and only a host that accepts the connect
+/// but does not answer gives `time_limit` (a busy host).
+pub const HEALTH_LIMIT: Duration = Duration::from_secs(5);
 
 /// A verified live session host and its typed client.
 #[derive(Debug)]

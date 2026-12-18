@@ -107,10 +107,12 @@ mod tests {
 
     use super::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths, STATE_DIR_ENV};
 
-    fn ends_with_app_name(path: &Path) -> bool {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains("roku-vision"))
+    /// True when a component of `path` names the app. Linux and macOS end the path with
+    /// the app folder; Windows adds `config` or `data` below it.
+    fn contains_app_name(path: &Path) -> bool {
+        path.components()
+            .filter_map(|part| part.as_os_str().to_str())
+            .any(|name| name.contains("roku-vision"))
     }
 
     #[test]
@@ -152,19 +154,19 @@ mod tests {
         let paths = Paths::resolve(&|_| None).expect("resolve default paths");
 
         assert!(
-            ends_with_app_name(&paths.config_dir),
+            contains_app_name(&paths.config_dir),
             "config_dir: {}",
             paths.config_dir.display()
         );
         assert!(
-            ends_with_app_name(&paths.data_dir),
+            contains_app_name(&paths.data_dir),
             "data_dir: {}",
             paths.data_dir.display()
         );
 
-        let state_ok = ends_with_app_name(&paths.state_dir)
+        let state_ok = contains_app_name(&paths.state_dir)
             || (paths.state_dir.file_name().and_then(|n| n.to_str()) == Some("state")
-                && paths.state_dir.parent().is_some_and(ends_with_app_name));
+                && paths.state_dir.parent().is_some_and(contains_app_name));
         assert!(state_ok, "state_dir: {}", paths.state_dir.display());
     }
 }
