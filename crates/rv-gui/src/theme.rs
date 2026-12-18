@@ -770,6 +770,12 @@ impl ButtonKind {
 
 type IconPainter<'a> = &'a dyn Fn(&Painter, Rect, Color32);
 
+#[derive(Clone, Copy)]
+enum ButtonGlyph<'a> {
+    Icon(IconPainter<'a>),
+    Spinner,
+}
+
 fn sanitize_dim(value: f32) -> f32 {
     if value.is_finite() {
         value.max(0.0)
@@ -784,7 +790,7 @@ fn paint_styled_button(
     accessible_label: &str,
     min_size: Vec2,
     colors: ButtonColors,
-    leading_icon: Option<(f32, IconPainter<'_>)>,
+    leading_glyph: Option<(f32, ButtonGlyph<'_>)>,
 ) -> Response {
     let requested_w = sanitize_dim(min_size.x);
     let mut font_id = TextStyle::Button.resolve(ui.style());
@@ -797,7 +803,7 @@ fn paint_styled_button(
         )
     };
 
-    let mut icon_width = leading_icon.map_or(0.0, |(size, _)| sanitize_dim(size));
+    let mut icon_width = leading_glyph.map_or(0.0, |(size, _)| sanitize_dim(size));
     let mut icon_gap = if icon_width > 0.0 && galley.is_some() {
         SPACE_1
     } else {
@@ -890,14 +896,21 @@ fn paint_styled_button(
         }
 
         let start_x = rect.center().x - content_w * 0.5;
-        if let Some((_, paint_icon)) = leading_icon
+        if let Some((_, glyph)) = leading_glyph
             && icon_width > 0.0
         {
             let icon_rect = Rect::from_center_size(
                 pos2(start_x + icon_width * 0.5, rect.center().y),
                 Vec2::splat(icon_width),
             );
-            paint_icon(painter, icon_rect, colors.text);
+            match glyph {
+                ButtonGlyph::Icon(paint_icon) => paint_icon(painter, icon_rect, colors.text),
+                ButtonGlyph::Spinner => {
+                    egui::Spinner::new()
+                        .color(colors.text)
+                        .paint_at(ui, icon_rect);
+                }
+            }
         }
         if let Some(galley) = galley {
             let text_pos = pos2(
@@ -933,7 +946,35 @@ pub fn icon_button(
         accessible_label,
         min_size,
         kind.colors(p),
-        Some((icon_size, &paint_icon)),
+        Some((icon_size, ButtonGlyph::Icon(&paint_icon))),
+    )
+}
+
+/// Draw an icon button that swaps its icon for a spinner while `busy` is `true`.
+#[allow(clippy::too_many_arguments)]
+pub fn busy_icon_button(
+    ui: &mut Ui,
+    kind: ButtonKind,
+    label: &str,
+    accessible_label: &str,
+    min_size: Vec2,
+    icon_size: f32,
+    busy: bool,
+    paint_icon: impl Fn(&Painter, Rect, Color32),
+) -> Response {
+    let p = palette_for(ui.ctx());
+    let glyph = if busy {
+        ButtonGlyph::Spinner
+    } else {
+        ButtonGlyph::Icon(&paint_icon)
+    };
+    paint_styled_button(
+        ui,
+        label,
+        accessible_label,
+        min_size,
+        kind.colors(p),
+        Some((icon_size, glyph)),
     )
 }
 
@@ -1526,6 +1567,11 @@ pub fn vertical_hairline(ui: &mut Ui, height: f32) -> Response {
 
 /// Draw a button with a vector icon and a label that cycles [`ThemePreference`].
 pub fn theme_toggle_button(ui: &mut Ui) -> Response {
+    theme_toggle_button_sized(ui, COMPACT_CONTROL_HEIGHT)
+}
+
+/// Draw a theme button with a vector icon, a label, and a custom height.
+pub fn theme_toggle_button_sized(ui: &mut Ui, height: f32) -> Response {
     let pref = current_preference(ui.ctx());
     let icon = Icon::from_theme_preference(pref);
     let response = icon_button(
@@ -1533,7 +1579,7 @@ pub fn theme_toggle_button(ui: &mut Ui) -> Response {
         ButtonKind::Secondary,
         pref.label(),
         pref.tooltip(),
-        vec2(0.0, COMPACT_CONTROL_HEIGHT),
+        vec2(0.0, sanitize_dim(height)),
         14.0,
         |painter, rect, color| icons::paint_icon(painter, rect, icon, color),
     )
@@ -1562,6 +1608,213 @@ pub fn theme_toggle_icon_button(ui: &mut Ui) -> Response {
         pref.next().apply(ui.ctx());
     }
     response
+}
+
+/// Draw a circular Signal Teal step badge for the token instructions.
+pub fn step_badge(ui: &mut Ui, number: &str) -> Response {
+    let p = palette_for(ui.ctx());
+    let side = 22.0_f32;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_PILL),
+            p.accent_fill,
+            Stroke::new(1.0, p.accent_border),
+            StrokeKind::Inside,
+        );
+        let galley = painter.layout_no_wrap(
+            number.to_owned(),
+            mono_medium_font(FONT_SIZE_SMALL),
+            p.accent_text,
+        );
+        let text_pos = pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        )
+        .round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, p.accent_text);
+    }
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), number));
+    response
+}
+
+/// Draw a single-level semantic inline banner with wrapped text.
+pub fn alert_banner(ui: &mut Ui, tone: StatusTone, text: &str) -> Response {
+    let p = palette_for(ui.ctx());
+    let (bg, border, fg) = tone.colors(p);
+    Frame::NONE
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(SPACE_3 as i8, SPACE_2 as i8))
+        .shadow(Shadow::NONE)
+        .show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 2.0).max(0.0));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(FontId::new(12.5, FontFamily::Proportional))
+                        .color(fg),
+                )
+                .wrap(),
+            );
+        })
+        .response
+}
+
+/// Responses from [`secret_input`].
+pub struct SecretInputOutput {
+    /// Response of the single-line secret `TextEdit`.
+    pub input: Response,
+    /// Response of the inline show-or-hide eye toggle button.
+    pub toggle: Response,
+    /// Outer rectangle of the unified recessed input frame.
+    pub frame_rect: Rect,
+}
+
+/// Draw a recessed, bordered secret input field with an inline show-or-hide eye toggle.
+pub fn secret_input(
+    ui: &mut Ui,
+    id: Id,
+    value: &mut String,
+    visible: &mut bool,
+    hint: &str,
+    width: f32,
+) -> SecretInputOutput {
+    let p = palette_for(ui.ctx());
+    let total_w = sanitize_dim(width).max(120.0);
+    let total_h = 38.0_f32;
+    let pad_left = SPACE_3;
+    let pad_right = 5.0_f32;
+    let eye_side = COMPACT_CONTROL_HEIGHT;
+    let inner_gap = SPACE_2;
+    let edit_w = (total_w - pad_left - pad_right - eye_side - inner_gap).max(40.0);
+    let enabled = ui.is_enabled();
+
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let inner = ui.allocate_ui_with_layout(
+        vec2(total_w, total_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(pad_left);
+            let input = ui
+                .allocate_ui_with_layout(
+                    vec2(edit_w, total_h - SPACE_2),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(value)
+                                .id(id)
+                                .password(!*visible)
+                                .frame(Frame::NONE)
+                                .hint_text(egui::RichText::new(hint).color(p.text_muted))
+                                .desired_width(edit_w)
+                                .min_size(vec2(edit_w, total_h - SPACE_2))
+                                .align(egui::Align2::LEFT_CENTER),
+                        )
+                    },
+                )
+                .inner;
+
+            ui.add_space(inner_gap);
+
+            let (eye_rect, eye_resp) =
+                ui.allocate_exact_size(Vec2::splat(eye_side), Sense::click());
+            let eye_hovered = enabled && eye_resp.hovered();
+            let eye_pressed = enabled && eye_resp.is_pointer_button_down_on();
+            if eye_hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if ui.is_rect_visible(eye_rect) {
+                let eye_fill = animate_hover_press(
+                    ui.ctx(),
+                    eye_resp.id.with("eye_fill"),
+                    eye_hovered,
+                    eye_pressed,
+                    Color32::TRANSPARENT,
+                    p.key_hover,
+                    p.key_press,
+                );
+                let eye_stroke = if eye_resp.has_focus() && enabled {
+                    Stroke::new(FOCUS_STROKE_WIDTH, p.accent_text)
+                } else {
+                    Stroke::NONE
+                };
+                ui.painter().rect(
+                    eye_rect,
+                    CornerRadius::same(RADIUS_CHIP),
+                    eye_fill,
+                    eye_stroke,
+                    StrokeKind::Inside,
+                );
+                let icon_color = animate_color(
+                    ui.ctx(),
+                    eye_resp.id.with("eye_fg"),
+                    eye_hovered,
+                    p.text_secondary,
+                    p.text_primary,
+                );
+                let icon = if *visible { Icon::EyeOff } else { Icon::Eye };
+                let glyph_rect = Rect::from_center_size(eye_rect.center(), Vec2::splat(15.0));
+                icons::paint_icon(ui.painter(), glyph_rect, icon, icon_color);
+            }
+            let toggle_tip = if *visible { "Hide token" } else { "Show token" };
+            eye_resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, toggle_tip));
+            let toggle = eye_resp.on_hover_text(toggle_tip);
+            if enabled && toggle.clicked() {
+                *visible = !*visible;
+            }
+            ui.add_space(pad_right);
+            (input, toggle)
+        },
+    );
+
+    let frame_rect = inner.response.rect;
+    let (input, toggle) = inner.inner;
+    let pointer_in_box = enabled && !toggle.hovered() && ui.rect_contains_pointer(frame_rect);
+    if pointer_in_box {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        if !input.has_focus() && ui.input(|i| i.pointer.primary_clicked()) {
+            ui.memory_mut(|m| m.request_focus(input.id));
+        }
+    }
+    if ui.is_rect_visible(frame_rect) {
+        let focused = enabled && input.has_focus();
+        let hovered = enabled && (pointer_in_box || input.hovered() || toggle.hovered());
+        let stroke = if focused {
+            Stroke::new(FOCUS_STROKE_WIDTH, p.accent_text)
+        } else {
+            let border = animate_color(
+                ui.ctx(),
+                id.with("secret_border"),
+                hovered,
+                p.hairline_solid,
+                p.border_hover,
+            );
+            Stroke::new(1.0, border)
+        };
+        ui.painter().set(
+            bg_idx,
+            egui::Shape::Rect(egui::epaint::RectShape::new(
+                frame_rect,
+                CornerRadius::same(RADIUS_CONTROL),
+                p.input_bg,
+                stroke,
+                StrokeKind::Inside,
+            )),
+        );
+    }
+
+    SecretInputOutput {
+        input,
+        toggle,
+        frame_rect,
+    }
 }
 
 #[cfg(test)]
@@ -1648,6 +1901,7 @@ mod tests {
         );
         assert_contrast("dark muted on panel_bg", p.text_muted, p.panel_bg, 4.5);
         assert_contrast("dark muted on card_bg", p.text_muted, p.card_bg, 4.5);
+        assert_contrast("dark muted on input_bg", p.text_muted, p.input_bg, 4.5);
 
         assert_contrast("dark on_primary rest", p.on_primary, p.primary, 4.5);
         assert_contrast("dark on_primary hover", p.on_primary, p.primary_hover, 4.5);
@@ -1768,6 +2022,7 @@ mod tests {
         );
         assert_contrast("light muted on card_bg", p.text_muted, p.card_bg, 4.5);
         assert_contrast("light muted on panel_bg", p.text_muted, p.panel_bg, 4.5);
+        assert_contrast("light muted on input_bg", p.text_muted, p.input_bg, 4.5);
 
         assert_contrast("light on_primary rest", p.on_primary, p.primary, 4.5);
         assert_contrast("light on_primary hover", p.on_primary, p.primary_hover, 7.0);
@@ -2570,6 +2825,200 @@ mod tests {
                 "volume slider in {pref:?} must paint a solid resting handle knob"
             );
             out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn token_and_devices_primitives_render_and_toggle_visibility() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            pref.apply(&ctx);
+            let mut token = String::from(
+                "rce_pat_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_end",
+            );
+            let mut visible = false;
+            let mut eye_center = pos2(0.0, 0.0);
+            let mut left_pad_pos = pos2(0.0, 0.0);
+            let field_id = Id::unique("test-secret-field");
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let badge = step_badge(ui, "1");
+                    assert_eq!(badge.rect.size(), vec2(22.0, 22.0));
+
+                    let banner = alert_banner(ui, StatusTone::Danger, "Invalid token.");
+                    assert!(banner.rect.width() > 0.0 && banner.rect.height() > 0.0);
+
+                    let sized_theme = theme_toggle_button_sized(ui, CONTROL_HEIGHT);
+                    assert_eq!(sized_theme.rect.height(), CONTROL_HEIGHT);
+
+                    let refresh_idle = busy_icon_button(
+                        ui,
+                        ButtonKind::Secondary,
+                        "Refresh",
+                        "Refresh",
+                        vec2(0.0, CONTROL_HEIGHT),
+                        14.0,
+                        false,
+                        |painter, rect, color| {
+                            icons::paint_icon(painter, rect, Icon::Refresh, color);
+                        },
+                    );
+                    assert_eq!(refresh_idle.rect.height(), CONTROL_HEIGHT);
+
+                    let refresh_busy = busy_icon_button(
+                        ui,
+                        ButtonKind::Secondary,
+                        "Refresh",
+                        "Refresh",
+                        vec2(0.0, CONTROL_HEIGHT),
+                        14.0,
+                        true,
+                        |_, _, _| panic!("static icon must not paint while busy"),
+                    );
+                    assert_eq!(refresh_busy.rect.height(), CONTROL_HEIGHT);
+
+                    let field = secret_input(
+                        ui,
+                        field_id,
+                        &mut token,
+                        &mut visible,
+                        "Paste your token",
+                        360.0,
+                    );
+                    assert_eq!(field.frame_rect.width(), 360.0);
+                    assert_eq!(field.frame_rect.height(), 38.0);
+                    assert!(field.input.rect.max.x + SPACE_2 <= field.toggle.rect.min.x + 0.5);
+                    eye_center = field.toggle.rect.center();
+                    left_pad_pos = pos2(field.frame_rect.min.x + 4.0, field.frame_rect.center().y);
+                });
+            });
+            out.textures_delta.clear();
+
+            for pressed in [true, false] {
+                let mut click_out = ctx.run_ui(
+                    RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(eye_center),
+                            egui::Event::PointerButton {
+                                pos: eye_center,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = step_badge(ui, "1");
+                            let _ = alert_banner(ui, StatusTone::Danger, "Invalid token.");
+                            let _ = theme_toggle_button_sized(ui, CONTROL_HEIGHT);
+                            let _ = busy_icon_button(
+                                ui,
+                                ButtonKind::Secondary,
+                                "Refresh",
+                                "Refresh",
+                                vec2(0.0, CONTROL_HEIGHT),
+                                14.0,
+                                false,
+                                |painter, rect, color| {
+                                    icons::paint_icon(painter, rect, Icon::Refresh, color);
+                                },
+                            );
+                            let _ = busy_icon_button(
+                                ui,
+                                ButtonKind::Secondary,
+                                "Refresh",
+                                "Refresh",
+                                vec2(0.0, CONTROL_HEIGHT),
+                                14.0,
+                                true,
+                                |_, _, _| {},
+                            );
+                            let field = secret_input(
+                                ui,
+                                field_id,
+                                &mut token,
+                                &mut visible,
+                                "Paste your token",
+                                360.0,
+                            );
+                            assert_eq!(field.frame_rect.width(), 360.0);
+                            assert!(
+                                field.input.rect.max.x + SPACE_2 <= field.toggle.rect.min.x + 0.5
+                            );
+                        });
+                    },
+                );
+                click_out.textures_delta.clear();
+            }
+            assert!(
+                visible,
+                "click on eye toggle in {pref:?} must show the secret"
+            );
+
+            // Click in the left margin inside the recessed box to focus the input.
+            for pressed in [true, false] {
+                let mut pad_out = ctx.run_ui(
+                    RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(left_pad_pos),
+                            egui::Event::PointerButton {
+                                pos: left_pad_pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = step_badge(ui, "1");
+                            let _ = alert_banner(ui, StatusTone::Danger, "Invalid token.");
+                            let _ = theme_toggle_button_sized(ui, CONTROL_HEIGHT);
+                            let _ = busy_icon_button(
+                                ui,
+                                ButtonKind::Secondary,
+                                "Refresh",
+                                "Refresh",
+                                vec2(0.0, CONTROL_HEIGHT),
+                                14.0,
+                                false,
+                                |painter, rect, color| {
+                                    icons::paint_icon(painter, rect, Icon::Refresh, color);
+                                },
+                            );
+                            let _ = busy_icon_button(
+                                ui,
+                                ButtonKind::Secondary,
+                                "Refresh",
+                                "Refresh",
+                                vec2(0.0, CONTROL_HEIGHT),
+                                14.0,
+                                true,
+                                |_, _, _| {},
+                            );
+                            let _ = secret_input(
+                                ui,
+                                field_id,
+                                &mut token,
+                                &mut visible,
+                                "Paste your token",
+                                360.0,
+                            );
+                        });
+                    },
+                );
+                pad_out.textures_delta.clear();
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(field_id)),
+                "click in left margin of secret_input in {pref:?} must focus the TextEdit"
+            );
         }
     }
 }

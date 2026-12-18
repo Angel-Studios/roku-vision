@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use rv_engine::frame::{Rect as FrameRect, RgbaImage, encode_png};
 use rv_engine::{
-    Account, AccountOptions, AudioSlot, CancellationToken, DeviceView, FirstActions, OpenMode,
-    Secret, Session, SessionOptions, SessionState, SessionView, SideloadResult, SideloadView,
-    StartOptions, StateName, TokenStore,
+    Account, AccountOptions, AudioSlot, CancellationToken, DeviceState, DeviceView, FirstActions,
+    OpenMode, Secret, Session, SessionOptions, SessionState, SessionView, SideloadResult,
+    SideloadView, StartOptions, StateName, TokenStore,
 };
 
 use crate::audio::{AudioControl, AudioOutput, OutputState, sound_row};
@@ -26,9 +26,9 @@ use crate::layout::{
 };
 use crate::panel::{ButtonTracker, PanelAction, RemoteButton};
 use crate::screens::{
-    RowAction, Screen, StartChoices, StartForm, TOKEN_STEPS, approval_question, device_rows,
+    RowAction, Screen, StartChoices, StartForm, approval_question, device_rows, device_summary,
     first_screen, needs_approval, new_device_request, screen_after_login, start_form,
-    start_options, token_text,
+    start_options, token_step_lines, token_text,
 };
 use crate::script::{ScriptAction, ScriptInputs, ScriptReport, ScriptRunner};
 use crate::stats::{
@@ -48,6 +48,15 @@ const REPAINT_INTERVAL: Duration = Duration::from_millis(500);
 const STATS_PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 const NO_DEV_PASSWORD_MESSAGE: &str =
     "no developer password; pass --dev-password-file or set RCE_DEV_PASSWORD";
+const TOKEN_CARD_MAX_WIDTH: f32 = 460.0;
+const TOKEN_INPUT_ID: &str = "rv-token-input";
+const TOKEN_SUBTITLE: &str = "Connect your RCE account to open cloud devices.";
+const TOKEN_INPUT_HINT: &str = "Paste your personal access token";
+const TOKEN_STORE_HELPER: &str =
+    "Roku Vision saves the token in the key store of your operating system.";
+const DEVICES_ROW_HEIGHT: f32 = 44.0;
+const DEVICES_ACTION_WIDTH: f32 = 74.0;
+const DEVICES_ACTION_WIDTH_COMPACT: f32 = 68.0;
 
 /// Shared output slot filled by [`RvApp`] and read by [`crate::run`].
 #[derive(Default)]
@@ -170,6 +179,7 @@ pub(crate) struct RvApp {
     dismissed_warning: Option<String>,
     message: Option<TimedMessage>,
     token_input: String,
+    token_visible: bool,
     token_error: Option<String>,
     token_busy: bool,
     devices: Vec<DeviceView>,
@@ -261,6 +271,7 @@ impl RvApp {
             dismissed_warning: None,
             message: None,
             token_input: String::new(),
+            token_visible: false,
             token_error,
             token_busy: false,
             devices: Vec::new(),
@@ -300,6 +311,7 @@ impl RvApp {
             match msg {
                 UiMsg::LoggedIn(result) => {
                     self.token_input.clear();
+                    self.token_visible = false;
                     self.token_busy = false;
                     match result {
                         Ok(account) => {
@@ -722,149 +734,55 @@ impl RvApp {
     }
 
     fn draw_token_screen(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(BASE_TITLE);
-            ui.add_space(8.0);
-            ui.label(TOKEN_STEPS);
-            ui.add_space(12.0);
-
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.token_input)
-                    .password(true)
-                    .desired_width(360.0),
-            );
-            let enter_pressed =
-                response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            let clicked = ui
-                .add_enabled(!self.token_busy, egui::Button::new("Check and save"))
-                .clicked();
-            if (clicked || enter_pressed) && !self.token_busy {
-                let raw = std::mem::take(&mut self.token_input);
-                match token_text(&raw) {
-                    Ok(secret) => {
-                        self.token_busy = true;
-                        self.token_error = None;
-                        self.controller.login(
-                            secret,
-                            Arc::clone(&self.token_store),
-                            self.account_options.clone(),
-                        );
-                    }
-                    Err(err) => {
-                        self.token_error = Some(err);
-                    }
+        let output = draw_token_screen_panel(
+            ui,
+            &mut self.token_input,
+            &mut self.token_visible,
+            self.token_error.as_deref(),
+            self.token_busy,
+        );
+        if output.submit && !self.token_busy {
+            let raw = std::mem::take(&mut self.token_input);
+            match token_text(&raw) {
+                Ok(secret) => {
+                    self.token_visible = false;
+                    self.token_busy = true;
+                    self.token_error = None;
+                    self.controller.login(
+                        secret,
+                        Arc::clone(&self.token_store),
+                        self.account_options.clone(),
+                    );
+                }
+                Err(err) => {
+                    self.token_error = Some(err);
+                    ui.ctx()
+                        .memory_mut(|m| m.request_focus(egui::Id::unique(TOKEN_INPUT_ID)));
                 }
             }
-            if let Some(error) = &self.token_error {
-                ui.add_space(8.0);
-                ui.colored_label(theme::palette_for(ui.ctx()).danger_fg, error);
-            }
-        });
+        }
     }
 
     fn draw_devices_screen(&mut self, ui: &mut egui::Ui) {
-        let mut click: Option<DeviceClick> = None;
-        let mut refresh = false;
-        let mut open_new = false;
+        let message = self
+            .message
+            .as_ref()
+            .map(|msg| (msg.text.as_str(), msg.is_error));
+        let output = draw_devices_screen_panel(
+            ui,
+            &self.devices,
+            self.devices_loaded,
+            self.devices_loading,
+            self.devices_error.as_deref(),
+            message,
+        );
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Devices");
-                if ui
-                    .add_enabled(!self.devices_loading, egui::Button::new("Refresh"))
-                    .clicked()
-                {
-                    refresh = true;
-                }
-                if ui.button("New device").clicked() {
-                    open_new = true;
-                }
-            });
-            ui.separator();
-
-            let palette = theme::palette_for(ui.ctx());
-            if let Some(error) = &self.devices_error {
-                ui.colored_label(palette.danger_fg, error);
-                ui.add_space(4.0);
-            }
-            if let Some(message) = &self.message {
-                let (fill, text_color) = if message.is_error {
-                    (palette.danger_bg, palette.danger_fg)
-                } else {
-                    (palette.success_bg, palette.success_fg)
-                };
-                egui::Frame::NONE
-                    .fill(fill)
-                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.colored_label(text_color, &message.text);
-                    });
-                ui.add_space(4.0);
-            }
-
-            if self.devices_loading && self.devices.is_empty() {
-                ui.label("Wait for the device list.");
-                return;
-            }
-            if self.devices.is_empty() {
-                ui.label("No devices.");
-                return;
-            }
-
-            let rows = device_rows(&self.devices);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("rv-devices-grid")
-                    .striped(true)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.strong("Name");
-                        ui.strong("Type");
-                        ui.strong("Status");
-                        ui.strong("Firmware");
-                        ui.strong("Run");
-                        ui.strong("Action");
-                        ui.end_row();
-
-                        for (device, row) in self.devices.iter().zip(rows) {
-                            ui.label(&row.name);
-                            ui.label(&row.device_type);
-                            ui.label(&row.status);
-                            ui.label(&row.firmware);
-                            ui.label(&row.run);
-                            match row.action {
-                                RowAction::Start => {
-                                    if ui.button("Start").clicked() {
-                                        click = Some(DeviceClick::Start(device.clone()));
-                                    }
-                                }
-                                RowAction::Attach => {
-                                    if ui.button("Attach").clicked() {
-                                        click = Some(DeviceClick::Attach(device.clone()));
-                                    }
-                                }
-                                RowAction::AttachWithApproval => {
-                                    if ui.button("Attach").clicked() {
-                                        click =
-                                            Some(DeviceClick::AttachWithApproval(device.clone()));
-                                    }
-                                }
-                                RowAction::None => {
-                                    ui.label("-");
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
-        });
-
-        if refresh {
+        if output.refresh {
+            self.devices_error = None;
             self.devices_loading = true;
             self.controller.load_devices();
         }
-        if open_new {
+        if output.open_new {
             self.dialog = Some(Dialog::NewDevice {
                 name: String::new(),
                 kind: String::from("stb"),
@@ -872,7 +790,7 @@ impl RvApp {
                 busy: false,
             });
         }
-        if let Some(action) = click {
+        if let Some(action) = output.click {
             match action {
                 DeviceClick::Start(device) => {
                     self.controller.load_start_choices(&device);
@@ -1581,6 +1499,1113 @@ impl eframe::App for RvApp {
     fn on_exit(&mut self) {
         self.stop_feeder();
         self.publish_outcome(Instant::now(), true);
+    }
+}
+
+fn device_state_tone(state: DeviceState) -> theme::StatusTone {
+    match state {
+        DeviceState::Running => theme::StatusTone::Success,
+        DeviceState::Pending => theme::StatusTone::Warning,
+        DeviceState::Shutdown | DeviceState::Other => theme::StatusTone::Neutral,
+    }
+}
+
+struct TokenScreenOutput {
+    submit: bool,
+    #[cfg(test)]
+    card_rect: egui::Rect,
+    #[cfg(test)]
+    theme_rect: egui::Rect,
+    #[cfg(test)]
+    submit_rect: egui::Rect,
+    #[cfg(test)]
+    eye_rect: egui::Rect,
+}
+
+fn draw_token_screen_panel(
+    ui: &mut egui::Ui,
+    token_input: &mut String,
+    token_visible: &mut bool,
+    token_error: Option<&str>,
+    token_busy: bool,
+) -> TokenScreenOutput {
+    let mut submit = false;
+    #[cfg(test)]
+    let mut card_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut theme_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut submit_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut eye_rect = egui::Rect::NOTHING;
+
+    let palette = theme::palette_for(ui.ctx());
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(palette.app_bg))
+        .show(ui, |ui| {
+            let viewport_rect = ui.available_rect_before_wrap();
+            let compact = is_compact_width(viewport_rect.width());
+            let outer_pad = if compact {
+                theme::SPACE_4
+            } else {
+                theme::SPACE_5
+            };
+
+            egui::ScrollArea::vertical()
+                .id_salt("rv-token-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add_space(outer_pad);
+
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(outer_pad as i8, 0))
+                        .show(ui, |ui| {
+                            let row_w = ui.available_width().max(0.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(row_w, theme::COMPACT_CONTROL_HEIGHT),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let _theme_btn = theme::theme_toggle_icon_button(ui);
+                                    #[cfg(test)]
+                                    {
+                                        theme_rect = _theme_btn.rect;
+                                    }
+                                },
+                            );
+                        });
+
+                    let card_h_id = egui::Id::unique("rv-token-card-height");
+                    let prev_card_h: f32 = ui
+                        .ctx()
+                        .data(|data| data.get_temp(card_h_id))
+                        .unwrap_or(420.0);
+                    let top_used = outer_pad + theme::COMPACT_CONTROL_HEIGHT;
+                    let top_gap = ((viewport_rect.height() - prev_card_h) * 0.5 - top_used)
+                        .max(theme::SPACE_3);
+                    ui.add_space(top_gap);
+
+                    let avail_w = ui.available_width();
+                    let max_card_w = (avail_w - outer_pad * 2.0).max(0.0);
+                    let card_w = max_card_w.min(TOKEN_CARD_MAX_WIDTH);
+                    let side_gap = ((avail_w - card_w) * 0.5).max(0.0);
+
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(side_gap);
+
+                        let card_resp = egui::Frame::NONE
+                            .fill(palette.card_bg)
+                            .stroke(egui::Stroke::new(1.0, palette.hairline_solid))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                            .inner_margin(egui::Margin::same(theme::SPACE_6 as i8))
+                            .shadow(egui::Shadow::NONE)
+                            .show(ui, |ui| {
+                                let inner_w = (card_w - theme::SPACE_6 * 2.0 - 2.0).max(160.0);
+                                ui.vertical(|ui| {
+                                    ui.set_width(inner_w);
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                                    // Header: monitor-play emblem with title and one subtitle line.
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        let (emblem_rect, _) = ui.allocate_exact_size(
+                                            egui::Vec2::splat(40.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        icons::paint_app_emblem(ui.painter(), emblem_rect, palette);
+                                        ui.add_space(theme::SPACE_3);
+                                        let head_w = (inner_w - 40.0 - theme::SPACE_3).max(80.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(head_w, 40.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.label(
+                                                    egui::RichText::new(BASE_TITLE)
+                                                        .font(theme::semibold_font(
+                                                            theme::FONT_SIZE_HEADING,
+                                                        ))
+                                                        .color(palette.text_primary),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(TOKEN_SUBTITLE)
+                                                            .font(egui::FontId::new(
+                                                                13.0,
+                                                                egui::FontFamily::Proportional,
+                                                            ))
+                                                            .color(palette.text_secondary),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            },
+                                        );
+                                    });
+
+                                    ui.add_space(theme::SPACE_5);
+
+                                    // Numbered token instructions from TOKEN_STEPS.
+                                    let steps = token_step_lines();
+                                    let step_text_w = (inner_w - 22.0 - theme::SPACE_3).max(80.0);
+                                    for (index, (number, text)) in steps.into_iter().enumerate() {
+                                        if index > 0 {
+                                            ui.add_space(theme::SPACE_3);
+                                        }
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            theme::step_badge(ui, number);
+                                            ui.add_space(theme::SPACE_3);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(step_text_w, 22.0),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.add_space(2.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(text)
+                                                                .font(egui::FontId::new(
+                                                                    13.0,
+                                                                    egui::FontFamily::Proportional,
+                                                                ))
+                                                                .color(palette.text_primary),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    }
+
+                                    ui.add_space(theme::SPACE_5);
+                                    theme::hairline_separator(ui);
+                                    ui.add_space(theme::SPACE_5);
+
+                                    ui.label(
+                                        egui::RichText::new("Personal access token")
+                                            .font(theme::medium_font(13.0))
+                                            .color(palette.text_primary),
+                                    );
+                                    ui.add_space(theme::SPACE_2);
+
+                                    let input_id = egui::Id::unique(TOKEN_INPUT_ID);
+                                    let init_focus_id = egui::Id::unique("rv-token-init-focus");
+                                    let did_init_focus = ui
+                                        .ctx()
+                                        .data(|data| data.get_temp::<bool>(init_focus_id))
+                                        .unwrap_or(false);
+                                    if !did_init_focus && !token_busy {
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(init_focus_id, true);
+                                        });
+                                        ui.memory_mut(|m| m.request_focus(input_id));
+                                    }
+
+                                    let field = ui
+                                        .add_enabled_ui(!token_busy, |ui| {
+                                            theme::secret_input(
+                                                ui,
+                                                input_id,
+                                                token_input,
+                                                token_visible,
+                                                TOKEN_INPUT_HINT,
+                                                inner_w,
+                                            )
+                                        })
+                                        .inner;
+                                    #[cfg(test)]
+                                    {
+                                        eye_rect = field.toggle.rect;
+                                    }
+                                    let enter_pressed = !token_busy
+                                        && field.input.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                                    ui.add_space(theme::SPACE_2);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(TOKEN_STORE_HELPER)
+                                                .font(egui::FontId::new(
+                                                    11.5,
+                                                    egui::FontFamily::Proportional,
+                                                ))
+                                                .color(palette.text_muted),
+                                        )
+                                        .wrap(),
+                                    );
+
+                                    if let Some(error) = token_error {
+                                        ui.add_space(theme::SPACE_3);
+                                        theme::alert_banner(ui, theme::StatusTone::Danger, error);
+                                    }
+
+                                    ui.add_space(theme::SPACE_4);
+                                    let check_btn = ui
+                                        .add_enabled_ui(!token_busy, |ui| {
+                                            if token_busy {
+                                                theme::busy_icon_button(
+                                                    ui,
+                                                    theme::ButtonKind::Primary,
+                                                    "Check and save",
+                                                    "Check and save",
+                                                    egui::vec2(inner_w, 36.0),
+                                                    15.0,
+                                                    true,
+                                                    |_, _, _| {},
+                                                )
+                                            } else {
+                                                theme::primary_button_sized(
+                                                    ui,
+                                                    "Check and save",
+                                                    egui::vec2(inner_w, 36.0),
+                                                )
+                                            }
+                                        })
+                                        .inner;
+                                    #[cfg(test)]
+                                    {
+                                        submit_rect = check_btn.rect;
+                                    }
+                                    if !token_busy && (check_btn.clicked() || enter_pressed) {
+                                        submit = true;
+                                    }
+                                });
+                            });
+
+                        let measured_h = card_resp.response.rect.height();
+                        if (measured_h - prev_card_h).abs() > 1.0 {
+                            ui.ctx()
+                                .data_mut(|data| data.insert_temp(card_h_id, measured_h));
+                            ui.ctx().request_repaint();
+                        }
+                        #[cfg(test)]
+                        {
+                            card_rect = card_resp.response.rect;
+                        }
+                    });
+
+                    ui.add_space(outer_pad);
+                });
+        });
+
+    TokenScreenOutput {
+        submit,
+        #[cfg(test)]
+        card_rect,
+        #[cfg(test)]
+        theme_rect,
+        #[cfg(test)]
+        submit_rect,
+        #[cfg(test)]
+        eye_rect,
+    }
+}
+
+struct DevicesScreenOutput {
+    click: Option<DeviceClick>,
+    refresh: bool,
+    open_new: bool,
+    #[cfg(test)]
+    header_left_max_x: f32,
+    #[cfg(test)]
+    header_right_min_x: f32,
+    #[cfg(test)]
+    table_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    col_rects: Vec<egui::Rect>,
+    #[cfg(test)]
+    refresh_rect: egui::Rect,
+    #[cfg(test)]
+    new_device_rect: egui::Rect,
+    #[cfg(test)]
+    empty_new_device_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    error_retry_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    action_rects: Vec<egui::Rect>,
+}
+
+fn devices_column_widths(table_inner_width: f32, cell_pad_x: i8, compact: bool) -> [f32; 6] {
+    let total_margin_x = f32::from(cell_pad_x) * 2.0 * 6.0;
+    let mins: [f32; 6] = if compact {
+        [
+            108.0,
+            40.0,
+            82.0,
+            104.0,
+            138.0,
+            DEVICES_ACTION_WIDTH_COMPACT,
+        ]
+    } else {
+        [118.0, 40.0, 82.0, 106.0, 140.0, DEVICES_ACTION_WIDTH]
+    };
+    let min_sum: f32 = mins.iter().sum();
+    let content_w = (table_inner_width - total_margin_x).max(min_sum);
+    let extra = (content_w - min_sum).max(0.0);
+    const WEIGHTS: [f32; 6] = [0.28, 0.06, 0.14, 0.18, 0.28, 0.06];
+    [
+        mins[0] + extra * WEIGHTS[0],
+        mins[1] + extra * WEIGHTS[1],
+        mins[2] + extra * WEIGHTS[2],
+        mins[3] + extra * WEIGHTS[3],
+        mins[4] + extra * WEIGHTS[4],
+        mins[5] + extra * WEIGHTS[5],
+    ]
+}
+
+fn draw_truncated_cell_label(
+    ui: &mut egui::Ui,
+    col_w: f32,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let full_w = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), color)
+        .size()
+        .x;
+    ui.allocate_ui_with_layout(
+        egui::vec2(col_w, theme::COMPACT_CONTROL_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(col_w);
+            ui.set_max_width(col_w);
+            let resp = ui.add(
+                egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate(),
+            );
+            if full_w > col_w + 0.5 {
+                resp.on_hover_text(text);
+            }
+        },
+    );
+}
+
+fn measure_mono_dot_pill_width(ui: &egui::Ui, text: &str) -> f32 {
+    let p = theme::palette_for(ui.ctx());
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            theme::mono_medium_font(theme::FONT_SIZE_SMALL),
+            p.text_secondary,
+        )
+        .size()
+        .x;
+    theme::SPACE_2 * 2.0 + 12.0 + text_w
+}
+
+fn draw_devices_screen_panel(
+    ui: &mut egui::Ui,
+    devices: &[DeviceView],
+    devices_loaded: bool,
+    devices_loading: bool,
+    devices_error: Option<&str>,
+    message: Option<(&str, bool)>,
+) -> DevicesScreenOutput {
+    let mut click: Option<DeviceClick> = None;
+    let mut refresh = false;
+    let mut open_new = false;
+    #[cfg(test)]
+    let mut header_left_max_x = 0.0_f32;
+    #[cfg(test)]
+    let mut header_right_min_x = f32::INFINITY;
+    #[cfg(test)]
+    let mut table_rect = None;
+    #[cfg(test)]
+    let mut col_rects = Vec::new();
+    #[cfg(test)]
+    let mut refresh_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut new_device_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut empty_new_device_rect = None;
+    #[cfg(test)]
+    let mut error_retry_rect = None;
+    #[cfg(test)]
+    let mut action_rects = Vec::new();
+
+    let palette = theme::palette_for(ui.ctx());
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(palette.app_bg))
+        .show(ui, |ui| {
+            let viewport_w = ui.available_width();
+            let compact = is_compact_width(viewport_w);
+            let outer_pad = if compact {
+                theme::SPACE_3
+            } else {
+                theme::SPACE_6
+            };
+
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(outer_pad as i8))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    // Single-row header with emblem, title, live counts, and right-aligned actions.
+                    let header_w = ui.available_width().max(0.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(header_w, 36.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+
+                            let new_btn = theme::icon_button(
+                                ui,
+                                theme::ButtonKind::Primary,
+                                "New device",
+                                "New device",
+                                egui::vec2(0.0, theme::CONTROL_HEIGHT),
+                                13.0,
+                                |painter, rect, color| {
+                                    icons::paint_icon(painter, rect, Icon::Plus, color);
+                                },
+                            );
+                            #[cfg(test)]
+                            {
+                                new_device_rect = new_btn.rect;
+                            }
+                            if new_btn.clicked() {
+                                open_new = true;
+                            }
+
+                            let refresh_btn = ui
+                                .add_enabled_ui(!devices_loading, |ui| {
+                                    theme::busy_icon_button(
+                                        ui,
+                                        theme::ButtonKind::Secondary,
+                                        "Refresh",
+                                        "Refresh",
+                                        egui::vec2(0.0, theme::CONTROL_HEIGHT),
+                                        14.0,
+                                        devices_loading,
+                                        |painter, rect, color| {
+                                            icons::paint_icon(painter, rect, Icon::Refresh, color);
+                                        },
+                                    )
+                                })
+                                .inner;
+                            #[cfg(test)]
+                            {
+                                refresh_rect = refresh_btn.rect;
+                            }
+                            if refresh_btn.clicked() {
+                                refresh = true;
+                            }
+
+                            let _theme_btn =
+                                theme::theme_toggle_button_sized(ui, theme::CONTROL_HEIGHT);
+                            #[cfg(test)]
+                            {
+                                header_right_min_x = _theme_btn.rect.min.x;
+                            }
+
+                            let left_rect = ui.available_rect_before_wrap();
+                            let left_w = left_rect.width().max(0.0);
+                            let _left_end = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(left_w, 36.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+
+                                        let (emblem_rect, _) = ui.allocate_exact_size(
+                                            egui::Vec2::splat(32.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        icons::paint_app_emblem(ui.painter(), emblem_rect, palette);
+                                        let mut max_x = emblem_rect.max.x;
+
+                                        ui.add_space(theme::SPACE_1);
+                                        let title = ui.label(
+                                            egui::RichText::new("Devices")
+                                                .font(theme::semibold_font(
+                                                    theme::FONT_SIZE_HEADING,
+                                                ))
+                                                .color(palette.text_primary),
+                                        );
+                                        max_x = max_x.max(title.rect.max.x);
+
+                                        let summary = device_summary(devices);
+                                        let show_count = !devices.is_empty()
+                                            || (devices_loaded && devices_error.is_none());
+                                        if show_count {
+                                            let count_text = summary.total.to_string();
+                                            let count_pill = theme::mono_status_pill(
+                                                ui,
+                                                theme::StatusTone::Neutral,
+                                                &count_text,
+                                                false,
+                                            );
+                                            max_x = max_x.max(count_pill.rect.max.x);
+                                        }
+
+                                        if !devices.is_empty() {
+                                            let mut pills: Vec<(theme::StatusTone, String)> =
+                                                Vec::with_capacity(4);
+                                            if summary.running > 0 {
+                                                pills.push((
+                                                    theme::StatusTone::Success,
+                                                    format!("{} running", summary.running),
+                                                ));
+                                            }
+                                            if summary.pending > 0 {
+                                                pills.push((
+                                                    theme::StatusTone::Warning,
+                                                    format!("{} pending", summary.pending),
+                                                ));
+                                            }
+                                            if summary.shutdown > 0 {
+                                                pills.push((
+                                                    theme::StatusTone::Neutral,
+                                                    format!("{} shutdown", summary.shutdown),
+                                                ));
+                                            }
+                                            if summary.other > 0 {
+                                                pills.push((
+                                                    theme::StatusTone::Neutral,
+                                                    format!("{} other", summary.other),
+                                                ));
+                                            }
+
+                                            if let Some((_, first_text)) = pills.first() {
+                                                let divider_need = 1.0 + theme::SPACE_2 * 2.0;
+                                                let first_w =
+                                                    measure_mono_dot_pill_width(ui, first_text);
+                                                if ui.available_width() >= divider_need + first_w {
+                                                    let sep = theme::vertical_hairline(ui, 18.0);
+                                                    max_x = max_x.max(sep.rect.max.x);
+                                                    for (tone, text) in &pills {
+                                                        let need =
+                                                            measure_mono_dot_pill_width(ui, text);
+                                                        if ui.available_width() < need {
+                                                            break;
+                                                        }
+                                                        let pill = theme::mono_status_pill(
+                                                            ui, *tone, text, true,
+                                                        );
+                                                        max_x = max_x.max(pill.rect.max.x);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        max_x
+                                    },
+                                )
+                                .inner;
+                            #[cfg(test)]
+                            {
+                                header_left_max_x = _left_end;
+                            }
+                        },
+                    );
+
+                    ui.add_space(if compact {
+                        theme::SPACE_4
+                    } else {
+                        theme::SPACE_5
+                    });
+
+                    if let Some(error) = devices_error {
+                        theme::alert_banner(ui, theme::StatusTone::Danger, error);
+                        ui.add_space(theme::SPACE_3);
+                    }
+                    if let Some((text, is_error)) = message {
+                        let tone = if is_error {
+                            theme::StatusTone::Danger
+                        } else {
+                            theme::StatusTone::Success
+                        };
+                        theme::alert_banner(ui, tone, text);
+                        ui.add_space(theme::SPACE_3);
+                    }
+
+                    if devices_loading && devices.is_empty() {
+                        let body_h = ui.available_height().max(80.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("rv-devices-loading-scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let top = ((body_h - 60.0) * 0.5).max(theme::SPACE_4);
+                                ui.add_space(top);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Spinner::new()
+                                            .size(24.0)
+                                            .color(palette.accent_text),
+                                    );
+                                    ui.add_space(theme::SPACE_3);
+                                    ui.label(
+                                        egui::RichText::new("Wait for the device list.")
+                                            .font(egui::FontId::new(
+                                                theme::FONT_SIZE_BODY,
+                                                egui::FontFamily::Proportional,
+                                            ))
+                                            .color(palette.text_secondary),
+                                    );
+                                });
+                            });
+                        return;
+                    }
+
+                    if devices.is_empty() {
+                        let body_h = ui.available_height().max(120.0);
+                        let is_load_error = devices_error.is_some();
+                        egui::ScrollArea::vertical()
+                            .id_salt("rv-devices-empty-scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let top = ((body_h - 196.0) * 0.5).max(theme::SPACE_4);
+                                ui.add_space(top);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    let (graphic_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(64.0, 64.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    icons::paint_empty_devices_graphic(
+                                        ui.painter(),
+                                        graphic_rect,
+                                        palette,
+                                    );
+                                    ui.add_space(theme::SPACE_4);
+                                    let (heading, copy) = if is_load_error {
+                                        (
+                                            "Device list unavailable",
+                                            "Check your network and your token. Click Refresh.",
+                                        )
+                                    } else {
+                                        (
+                                            "No cloud devices",
+                                            "Create a cloud device to start a session.",
+                                        )
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(heading)
+                                            .text_style(theme::subheading_style())
+                                            .color(palette.text_primary),
+                                    );
+                                    ui.add_space(theme::SPACE_2);
+                                    let copy_w = ui.available_width().min(360.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(copy_w, 20.0),
+                                        egui::Layout::top_down(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(copy)
+                                                        .font(egui::FontId::new(
+                                                            theme::FONT_SIZE_BODY,
+                                                            egui::FontFamily::Proportional,
+                                                        ))
+                                                        .color(palette.text_secondary),
+                                                )
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                    ui.add_space(theme::SPACE_5);
+                                    if is_load_error {
+                                        let retry = theme::icon_button(
+                                            ui,
+                                            theme::ButtonKind::Secondary,
+                                            "Refresh",
+                                            "Refresh",
+                                            egui::vec2(0.0, theme::CONTROL_HEIGHT),
+                                            14.0,
+                                            |painter, rect, color| {
+                                                icons::paint_icon(
+                                                    painter,
+                                                    rect,
+                                                    Icon::Refresh,
+                                                    color,
+                                                );
+                                            },
+                                        );
+                                        #[cfg(test)]
+                                        {
+                                            error_retry_rect = Some(retry.rect);
+                                        }
+                                        if retry.clicked() {
+                                            refresh = true;
+                                        }
+                                    } else {
+                                        let cta = theme::icon_button(
+                                            ui,
+                                            theme::ButtonKind::Primary,
+                                            "New device",
+                                            "New device",
+                                            egui::vec2(0.0, theme::CONTROL_HEIGHT),
+                                            13.0,
+                                            |painter, rect, color| {
+                                                icons::paint_icon(painter, rect, Icon::Plus, color);
+                                            },
+                                        );
+                                        #[cfg(test)]
+                                        {
+                                            empty_new_device_rect = Some(cta.rect);
+                                        }
+                                        if cta.clicked() {
+                                            open_new = true;
+                                        }
+                                    }
+                                    ui.add_space(theme::SPACE_4);
+                                });
+                            });
+                        return;
+                    }
+
+                    let rows = device_rows(devices);
+                    let avail_h = ui.available_height().max(88.0);
+                    let card_resp = egui::Frame::NONE
+                        .fill(palette.card_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.hairline_solid))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                        .inner_margin(egui::Margin::same(1))
+                        .shadow(egui::Shadow::NONE)
+                        .show(ui, |ui| {
+                            let scroll_max_h = (avail_h - 2.0).max(88.0);
+                            let cell_pad_x = if compact { 6_i8 } else { 16_i8 };
+                            let action_w = if compact {
+                                DEVICES_ACTION_WIDTH_COMPACT
+                            } else {
+                                DEVICES_ACTION_WIDTH
+                            };
+                            egui::ScrollArea::both()
+                                .id_salt("rv-devices-scroll")
+                                .auto_shrink([false, true])
+                                .max_height(scroll_max_h)
+                                .show(ui, |ui| {
+                                    let inner_w = ui.available_width().max(0.0);
+                                    let cols = devices_column_widths(inner_w, cell_pad_x, compact);
+                                    let header_bg_idx = ui.painter().add(egui::Shape::Noop);
+                                    let mut row_tops: Vec<f32> = Vec::with_capacity(rows.len() + 2);
+
+                                    let grid_resp = egui::Grid::new("rv-devices-grid")
+                                        .num_columns(6)
+                                        .min_col_width(0.0)
+                                        .spacing(egui::Vec2::ZERO)
+                                        .cell_margin(egui::Margin::symmetric(cell_pad_x, 0))
+                                        .edge_margin(egui::Vec2b::new(true, false))
+                                        .min_row_height(DEVICES_ROW_HEIGHT)
+                                        .show(ui, |ui| {
+                                            row_tops.push(ui.cursor().top());
+                                            for (col_idx, title) in
+                                                ["NAME", "TYPE", "STATUS", "FIRMWARE", "RUN"]
+                                                    .into_iter()
+                                                    .enumerate()
+                                            {
+                                                let _r = ui.allocate_ui_with_layout(
+                                                    egui::vec2(cols[col_idx], 24.0),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.set_min_width(cols[col_idx]);
+                                                        ui.label(
+                                                            egui::RichText::new(title)
+                                                                .font(theme::medium_font(
+                                                                    theme::FONT_SIZE_SMALL,
+                                                                ))
+                                                                .color(palette.text_muted),
+                                                        );
+                                                    },
+                                                );
+                                                #[cfg(test)]
+                                                {
+                                                    col_rects.push(_r.response.rect);
+                                                }
+                                            }
+                                            let _act_hdr = ui.allocate_ui_with_layout(
+                                                egui::vec2(cols[5], 24.0),
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.set_min_width(cols[5]);
+                                                    ui.label(
+                                                        egui::RichText::new("ACTION")
+                                                            .font(theme::medium_font(
+                                                                theme::FONT_SIZE_SMALL,
+                                                            ))
+                                                            .color(palette.text_muted),
+                                                    );
+                                                },
+                                            );
+                                            #[cfg(test)]
+                                            {
+                                                col_rects.push(_act_hdr.response.rect);
+                                            }
+                                            ui.end_row();
+
+                                            for (device, row) in devices.iter().zip(&rows) {
+                                                row_tops.push(ui.cursor().top());
+
+                                                draw_truncated_cell_label(
+                                                    ui,
+                                                    cols[0],
+                                                    &row.name,
+                                                    theme::semibold_font(theme::FONT_SIZE_BODY),
+                                                    palette.text_primary,
+                                                );
+
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        cols[1],
+                                                        theme::COMPACT_CONTROL_HEIGHT,
+                                                    ),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.set_min_width(cols[1]);
+                                                        theme::chip_badge(
+                                                            ui,
+                                                            &row.device_type,
+                                                            false,
+                                                        );
+                                                    },
+                                                );
+
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        cols[2],
+                                                        theme::COMPACT_CONTROL_HEIGHT,
+                                                    ),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.set_min_width(cols[2]);
+                                                        theme::status_pill(
+                                                            ui,
+                                                            device_state_tone(device.status),
+                                                            &row.status,
+                                                            true,
+                                                        );
+                                                    },
+                                                );
+
+                                                let fw_color = if row.firmware == "-" {
+                                                    palette.text_muted
+                                                } else {
+                                                    palette.text_primary
+                                                };
+                                                draw_truncated_cell_label(
+                                                    ui,
+                                                    cols[3],
+                                                    &row.firmware,
+                                                    egui::FontId::new(
+                                                        theme::FONT_SIZE_MONOSPACE,
+                                                        egui::FontFamily::Monospace,
+                                                    ),
+                                                    fw_color,
+                                                );
+
+                                                if row.action == RowAction::AttachWithApproval {
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(
+                                                            cols[4],
+                                                            theme::COMPACT_CONTROL_HEIGHT,
+                                                        ),
+                                                        egui::Layout::left_to_right(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.set_min_width(cols[4]);
+                                                            theme::status_pill(
+                                                                ui,
+                                                                theme::StatusTone::Warning,
+                                                                &row.run,
+                                                                false,
+                                                            );
+                                                        },
+                                                    );
+                                                } else {
+                                                    let run_color = if row.run == "-" {
+                                                        palette.text_muted
+                                                    } else {
+                                                        palette.text_secondary
+                                                    };
+                                                    draw_truncated_cell_label(
+                                                        ui,
+                                                        cols[4],
+                                                        &row.run,
+                                                        egui::FontId::new(
+                                                            theme::FONT_SIZE_BODY,
+                                                            egui::FontFamily::Proportional,
+                                                        ),
+                                                        run_color,
+                                                    );
+                                                }
+
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        cols[5],
+                                                        theme::COMPACT_CONTROL_HEIGHT,
+                                                    ),
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.set_min_width(cols[5]);
+                                                        match row.action {
+                                                        RowAction::Start => {
+                                                            let btn = theme::primary_button_sized(
+                                                                ui,
+                                                                "Start",
+                                                                egui::vec2(
+                                                                    action_w,
+                                                                    theme::COMPACT_CONTROL_HEIGHT,
+                                                                ),
+                                                            );
+                                                            #[cfg(test)]
+                                                            {
+                                                                action_rects.push(btn.rect);
+                                                            }
+                                                            if btn.clicked() {
+                                                                click = Some(DeviceClick::Start(
+                                                                    device.clone(),
+                                                                ));
+                                                            }
+                                                        }
+                                                        RowAction::Attach => {
+                                                            let btn =
+                                                                theme::outline_accent_button_sized(
+                                                                    ui,
+                                                                    "Attach",
+                                                                    egui::vec2(
+                                                                        action_w,
+                                                                        theme::COMPACT_CONTROL_HEIGHT,
+                                                                    ),
+                                                                );
+                                                            #[cfg(test)]
+                                                            {
+                                                                action_rects.push(btn.rect);
+                                                            }
+                                                            if btn.clicked() {
+                                                                click = Some(DeviceClick::Attach(
+                                                                    device.clone(),
+                                                                ));
+                                                            }
+                                                        }
+                                                        RowAction::AttachWithApproval => {
+                                                            let btn =
+                                                                theme::outline_accent_button_sized(
+                                                                    ui,
+                                                                    "Attach",
+                                                                    egui::vec2(
+                                                                        action_w,
+                                                                        theme::COMPACT_CONTROL_HEIGHT,
+                                                                    ),
+                                                                );
+                                                            #[cfg(test)]
+                                                            {
+                                                                action_rects.push(btn.rect);
+                                                            }
+                                                            if btn.clicked() {
+                                                                click = Some(
+                                                                    DeviceClick::AttachWithApproval(
+                                                                        device.clone(),
+                                                                    ),
+                                                                );
+                                                            }
+                                                        }
+                                                        RowAction::None => {
+                                                            let _lbl = ui.label(
+                                                                egui::RichText::new("-")
+                                                                    .font(egui::FontId::new(
+                                                                        theme::FONT_SIZE_BODY,
+                                                                        egui::FontFamily::Proportional,
+                                                                    ))
+                                                                    .color(palette.text_muted),
+                                                            );
+                                                            #[cfg(test)]
+                                                            {
+                                                                action_rects.push(_lbl.rect);
+                                                            }
+                                                        }
+                                                    }},
+                                                );
+                                                ui.end_row();
+                                            }
+                                            row_tops.push(ui.cursor().top());
+                                        });
+
+                                    let grid_rect = grid_resp.response.rect;
+                                    if row_tops.len() >= 2 && ui.is_visible() {
+                                        let clip = ui.clip_rect();
+                                        let x_min = grid_rect.min.x;
+                                        let x_max = grid_rect.max.x.max(x_min + inner_w);
+                                        let vis_x_min = x_min.max(clip.min.x);
+                                        let vis_x_max = x_max.min(clip.max.x);
+                                        let header_rect = egui::Rect::from_min_max(
+                                            egui::pos2(vis_x_min, row_tops[0]),
+                                            egui::pos2(vis_x_max.max(vis_x_min), row_tops[1]),
+                                        );
+                                        let top_r = theme::RADIUS_CARD.saturating_sub(1);
+                                        ui.painter().set(
+                                            header_bg_idx,
+                                            egui::Shape::rect_filled(
+                                                header_rect,
+                                                egui::CornerRadius {
+                                                    nw: top_r,
+                                                    ne: top_r,
+                                                    sw: 0,
+                                                    se: 0,
+                                                },
+                                                palette.panel_bg,
+                                            ),
+                                        );
+                                        let painter = ui.painter();
+                                        for (idx, &y) in
+                                            row_tops[1..row_tops.len() - 1].iter().enumerate()
+                                        {
+                                            let line_y = painter.round_to_pixel_center(y);
+                                            let color = if idx == 0 {
+                                                palette.hairline_solid
+                                            } else {
+                                                palette.hairline
+                                            };
+                                            painter.hline(
+                                                x_min..=x_max,
+                                                line_y,
+                                                egui::Stroke::new(1.0, color),
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+                    #[cfg(test)]
+                    {
+                        table_rect = Some(card_resp.response.rect);
+                    }
+                    let _ = card_resp;
+                });
+        });
+
+    DevicesScreenOutput {
+        click,
+        refresh,
+        open_new,
+        #[cfg(test)]
+        header_left_max_x,
+        #[cfg(test)]
+        header_right_min_x,
+        #[cfg(test)]
+        table_rect,
+        #[cfg(test)]
+        col_rects,
+        #[cfg(test)]
+        refresh_rect,
+        #[cfg(test)]
+        new_device_rect,
+        #[cfg(test)]
+        empty_new_device_rect,
+        #[cfg(test)]
+        error_retry_rect,
+        #[cfg(test)]
+        action_rects,
     }
 }
 
@@ -3720,5 +4745,659 @@ mod tests {
             saw_disabled_tooltip,
             "hovering disabled Devices button must show the stop-first tooltip"
         );
+    }
+
+    #[test]
+    fn token_screen_centers_card_preserves_steps_toggles_visibility_and_scrolls() {
+        use eframe::egui::{self, RawInput, Rect, pos2, vec2};
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+
+        for pref in [
+            crate::theme::ThemePreference::Dark,
+            crate::theme::ThemePreference::Light,
+        ] {
+            pref.apply(&ctx);
+            for (win_w, win_h) in [(1508.0_f32, 756.0_f32), (640.0, 400.0)] {
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(win_w, win_h))),
+                    ..RawInput::default()
+                };
+                let mut token = String::from("made-up-token");
+                let mut visible = false;
+                let mut last_panel = None;
+                let mut rendered_text = String::new();
+                for _ in 0..4 {
+                    let mut out = ctx.run_ui(raw.clone(), |ui| {
+                        last_panel = Some(super::draw_token_screen_panel(
+                            ui,
+                            &mut token,
+                            &mut visible,
+                            Some("Token check failed."),
+                            false,
+                        ));
+                    });
+                    rendered_text.clear();
+                    for clipped in &out.shapes {
+                        if let egui::Shape::Text(shape) = &clipped.shape {
+                            rendered_text.push_str(shape.galley.text());
+                            rendered_text.push('\n');
+                        }
+                    }
+                    out.textures_delta.clear();
+                }
+                let panel = last_panel.expect("token screen output must exist");
+                assert!(
+                    (panel.card_rect.width() - super::TOKEN_CARD_MAX_WIDTH).abs() <= 1.0,
+                    "pref={pref:?} win_w={win_w} card {:?} must match max width",
+                    panel.card_rect
+                );
+                assert!(
+                    (panel.card_rect.center().x - win_w * 0.5).abs() < 1.0,
+                    "pref={pref:?} win_w={win_w} card {:?} must stay horizontally centered",
+                    panel.card_rect
+                );
+                if win_h >= 700.0 {
+                    assert!(
+                        panel.card_rect.min.y >= 0.0 && panel.card_rect.max.y <= win_h,
+                        "pref={pref:?} card {:?} must stay vertically inside {win_h}",
+                        panel.card_rect
+                    );
+                    assert!(
+                        (panel.card_rect.center().y - win_h * 0.5).abs() < 4.0,
+                        "pref={pref:?} card {:?} must stay vertically centered in {win_h}",
+                        panel.card_rect
+                    );
+                }
+                assert!(
+                    panel.theme_rect.max.x <= win_w && panel.theme_rect.min.y >= 0.0,
+                    "theme toggle {:?} must stay inside viewport",
+                    panel.theme_rect
+                );
+                assert!(
+                    !panel.theme_rect.intersects(panel.card_rect),
+                    "theme toggle {:?} must not overlap card {:?}",
+                    panel.theme_rect,
+                    panel.card_rect
+                );
+                assert!(rendered_text.contains("Check and save"));
+                for (_, step_text) in crate::screens::token_step_lines() {
+                    assert!(
+                        rendered_text.contains(step_text),
+                        "token screen must render step '{step_text}'"
+                    );
+                }
+            }
+        }
+
+        // Check initial focus, eye toggle, submit, busy stability, and 640x400 scroll.
+        let interact_ctx = egui::Context::default();
+        crate::fonts::install(&interact_ctx);
+        crate::theme::install(&interact_ctx);
+        let default_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1508.0, 756.0));
+        let mut token = String::from("made-up-token");
+        let mut visible = false;
+        let mut eye_center = pos2(0.0, 0.0);
+        let mut submit_center = pos2(0.0, 0.0);
+        let mut idle_card_h = 0.0_f32;
+        for _ in 0..3 {
+            let mut out = interact_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(default_rect),
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let panel =
+                        super::draw_token_screen_panel(ui, &mut token, &mut visible, None, false);
+                    eye_center = panel.eye_rect.center();
+                    submit_center = panel.submit_rect.center();
+                    idle_card_h = panel.card_rect.height();
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            interact_ctx.memory(|m| m.has_focus(egui::Id::unique(super::TOKEN_INPUT_ID))),
+            "token input must receive initial focus"
+        );
+
+        // Click the eye toggle to reveal the token.
+        for pressed in [true, false] {
+            let mut out = interact_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(default_rect),
+                    events: vec![
+                        egui::Event::PointerMoved(eye_center),
+                        egui::Event::PointerButton {
+                            pos: eye_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let _ =
+                        super::draw_token_screen_panel(ui, &mut token, &mut visible, None, false);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(visible, "eye toggle click must reveal the token");
+
+        // Click Check and save while idle.
+        let mut submitted_idle = false;
+        for pressed in [true, false] {
+            let mut out = interact_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(default_rect),
+                    events: vec![
+                        egui::Event::PointerMoved(submit_center),
+                        egui::Event::PointerButton {
+                            pos: submit_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let panel =
+                        super::draw_token_screen_panel(ui, &mut token, &mut visible, None, false);
+                    submitted_idle |= panel.submit;
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(submitted_idle, "click on Check and save must submit");
+
+        // Enter in the focused token field submits while idle.
+        interact_ctx.memory_mut(|m| m.request_focus(egui::Id::unique(super::TOKEN_INPUT_ID)));
+        let mut submitted_enter = false;
+        let mut enter_out = interact_ctx.run_ui(
+            RawInput {
+                screen_rect: Some(default_rect),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            |ui| {
+                let panel =
+                    super::draw_token_screen_panel(ui, &mut token, &mut visible, None, false);
+                submitted_enter = panel.submit;
+            },
+        );
+        enter_out.textures_delta.clear();
+        assert!(submitted_enter, "Enter in token input must submit");
+
+        // Check that busy disables submit and causes no card height jump.
+        let mut submitted_busy = false;
+        let mut busy_card_h = 0.0_f32;
+        for pressed in [true, false] {
+            let mut out = interact_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(default_rect),
+                    events: vec![
+                        egui::Event::PointerMoved(submit_center),
+                        egui::Event::PointerButton {
+                            pos: submit_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let panel =
+                        super::draw_token_screen_panel(ui, &mut token, &mut visible, None, true);
+                    submitted_busy |= panel.submit;
+                    busy_card_h = panel.card_rect.height();
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(!submitted_busy, "busy state must disable Check and save");
+        assert!(
+            (busy_card_h - idle_card_h).abs() <= 0.5,
+            "busy spinner must not shift card height ({busy_card_h} vs {idle_card_h})"
+        );
+
+        // At 640x400 with an error banner, vertical scroll brings Check and save into view.
+        let min_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0));
+        let mut scrolled_submit = Rect::NOTHING;
+        for step in 0..8 {
+            let events = if step == 0 {
+                Vec::new()
+            } else {
+                vec![
+                    egui::Event::PointerMoved(min_rect.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -180.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let mut out = interact_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(min_rect),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let panel = super::draw_token_screen_panel(
+                        ui,
+                        &mut token,
+                        &mut visible,
+                        Some("Invalid personal access token."),
+                        false,
+                    );
+                    scrolled_submit = panel.submit_rect;
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            scrolled_submit.min.y >= 0.0 && scrolled_submit.max.y <= 400.0,
+            "Check and save {scrolled_submit:?} must scroll cleanly into 640x400 viewport"
+        );
+    }
+
+    #[test]
+    fn devices_screen_renders_header_table_empty_loading_and_actions() {
+        use eframe::egui::{self, RawInput, Rect, pos2, vec2};
+        use rv_engine::{DeviceRunView, DeviceState, DeviceView, RunClassView};
+
+        fn sample_device(
+            id: i64,
+            name: &str,
+            device_type: &str,
+            status: DeviceState,
+            firmware: Option<&str>,
+            run: Option<(i64, RunClassView)>,
+        ) -> DeviceView {
+            DeviceView {
+                id,
+                name: name.to_owned(),
+                device_type: device_type.to_owned(),
+                status,
+                firmware: firmware.map(str::to_owned),
+                firmware_id: None,
+                last_snapshot_id: None,
+                last_snapshot_name: None,
+                note: None,
+                serial_number: None,
+                run: run.map(|(run_id, class)| DeviceRunView {
+                    run_id,
+                    class,
+                    creator_id: String::from("user-1"),
+                    started_at: None,
+                    running_at: None,
+                    max_runtime_secs: 3_600,
+                    snapshot_id: 10,
+                    snapshot_name: None,
+                    firmware_id: None,
+                }),
+            }
+        }
+
+        let devices = vec![
+            sample_device(
+                1,
+                "living-room-qa",
+                "stb",
+                DeviceState::Running,
+                Some("v16.1.4 b1213"),
+                Some((42, RunClassView::Owned)),
+            ),
+            sample_device(
+                2,
+                "dev-tv-4k",
+                "tv",
+                DeviceState::Pending,
+                Some("v16.1.4 b1213"),
+                Some((45, RunClassView::User)),
+            ),
+            sample_device(
+                3,
+                "smoke-box",
+                "stb",
+                DeviceState::Shutdown,
+                Some("v16.0.2 b1180"),
+                None,
+            ),
+            sample_device(
+                4,
+                "team-shared-tv",
+                "tv",
+                DeviceState::Running,
+                Some("v16.1.4 b1213"),
+                Some((41, RunClassView::Foreign)),
+            ),
+        ];
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+
+        for pref in [
+            crate::theme::ThemePreference::Dark,
+            crate::theme::ThemePreference::Light,
+        ] {
+            pref.apply(&ctx);
+            for (win_w, win_h) in [(1508.0_f32, 756.0_f32), (900.0, 600.0), (640.0, 400.0)] {
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(win_w, win_h))),
+                    ..RawInput::default()
+                };
+                let mut last_out = None;
+                for _ in 0..4 {
+                    let mut out = ctx.run_ui(raw.clone(), |ui| {
+                        last_out = Some(super::draw_devices_screen_panel(
+                            ui, &devices, true, false, None, None,
+                        ));
+                    });
+                    out.textures_delta.clear();
+                }
+                let panel = last_out.expect("devices output must exist");
+                assert!(
+                    panel.header_left_max_x <= panel.header_right_min_x + 0.5,
+                    "pref={pref:?} win_w={win_w} header left {} collided with right {}",
+                    panel.header_left_max_x,
+                    panel.header_right_min_x
+                );
+                let table = panel.table_rect.expect("table card must draw");
+                assert!(
+                    table.min.x >= 0.0 && table.max.x <= win_w + 0.5,
+                    "pref={pref:?} win_w={win_w} table {:?} must stay inside viewport",
+                    table
+                );
+                assert_eq!(panel.col_rects.len(), 6, "table must render 6 columns");
+                for pair in panel.col_rects.windows(2) {
+                    assert!(
+                        pair[0].max.x <= pair[1].min.x + 0.5,
+                        "columns {:?} and {:?} must not overlap",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+                assert_eq!(
+                    panel.action_rects.len(),
+                    devices.len(),
+                    "each row must render an action slot"
+                );
+                let expected_right = table.max.x - if win_w < 900.0 { 6.0 } else { 16.0 } - 2.0;
+                for (row_idx, action_rect) in panel.action_rects.iter().enumerate() {
+                    assert!(
+                        action_rect.min.x >= table.min.x && action_rect.max.x <= table.max.x + 0.5,
+                        "pref={pref:?} win_w={win_w} row {row_idx} action {action_rect:?} escaped table {table:?}"
+                    );
+                    assert!(
+                        (action_rect.max.x - expected_right).abs() <= 2.5,
+                        "pref={pref:?} win_w={win_w} row {row_idx} action {action_rect:?} must align to right edge {expected_right} (table={table:?}, cols={:?})",
+                        panel.col_rects
+                    );
+                }
+
+                // Long device names and long firmware must truncate and keep Action in view.
+                let stress_devices = vec![
+                    sample_device(
+                        91,
+                        "very-long-production-living-room-qa-device-name-01",
+                        "stb",
+                        DeviceState::Running,
+                        Some("v16.1.4-20261218-internal-b1213"),
+                        Some((42, RunClassView::Foreign)),
+                    ),
+                    sample_device(
+                        92,
+                        "another-long-device-name-for-layout-stress-check",
+                        "tv",
+                        DeviceState::Shutdown,
+                        Some("v16.1.4 b1213"),
+                        None,
+                    ),
+                ];
+                let mut stress_out = None;
+                for _ in 0..4 {
+                    let mut out = ctx.run_ui(raw.clone(), |ui| {
+                        stress_out = Some(super::draw_devices_screen_panel(
+                            ui,
+                            &stress_devices,
+                            true,
+                            false,
+                            None,
+                            None,
+                        ));
+                    });
+                    out.textures_delta.clear();
+                }
+                let stress_panel = stress_out.expect("stress devices output must exist");
+                let stress_table = stress_panel.table_rect.expect("stress table must draw");
+                for (row_idx, action_rect) in stress_panel.action_rects.iter().enumerate() {
+                    assert!(
+                        action_rect.min.x >= stress_table.min.x
+                            && action_rect.max.x <= stress_table.max.x + 0.5,
+                        "pref={pref:?} win_w={win_w} stress row {row_idx} action {action_rect:?} escaped table {stress_table:?}"
+                    );
+                }
+
+                // Wait, error recovery, and empty states render cleanly at each breakpoint.
+                let mut loading_out = ctx.run_ui(raw.clone(), |ui| {
+                    let p = super::draw_devices_screen_panel(
+                        ui,
+                        &[],
+                        false,
+                        true,
+                        Some("Network timeout."),
+                        None,
+                    );
+                    assert!(p.table_rect.is_none());
+                    assert!(p.header_left_max_x <= p.header_right_min_x + 0.5);
+                });
+                loading_out.textures_delta.clear();
+
+                let mut error_retry = None;
+                let mut error_texts: Vec<String> = Vec::new();
+                let mut error_out = ctx.run_ui(raw.clone(), |ui| {
+                    let p = super::draw_devices_screen_panel(
+                        ui,
+                        &[],
+                        true,
+                        false,
+                        Some("Network timeout."),
+                        None,
+                    );
+                    assert!(p.table_rect.is_none());
+                    assert!(p.empty_new_device_rect.is_none());
+                    assert!(p.header_left_max_x <= p.header_right_min_x + 0.5);
+                    error_retry = p.error_retry_rect;
+                });
+                for clipped in &error_out.shapes {
+                    if let egui::Shape::Text(shape) = &clipped.shape {
+                        error_texts.push(shape.galley.text().to_owned());
+                    }
+                }
+                error_out.textures_delta.clear();
+                assert!(
+                    error_texts
+                        .iter()
+                        .any(|t| t.contains("Device list unavailable")),
+                    "initial load error must show error recovery heading"
+                );
+                assert!(
+                    !error_texts.iter().any(|t| t.contains("No cloud devices")),
+                    "initial load error must not claim there are no cloud devices"
+                );
+                assert!(
+                    !error_texts.iter().any(|t| t == "0"),
+                    "initial load error must not show a false zero count badge"
+                );
+                let retry_rect = error_retry.expect("initial load error must show Refresh CTA");
+                assert!(retry_rect.max.x <= win_w && retry_rect.min.x >= 0.0);
+
+                let mut empty_cta = None;
+                let mut empty_out = ctx.run_ui(raw, |ui| {
+                    let p = super::draw_devices_screen_panel(
+                        ui,
+                        &[],
+                        true,
+                        false,
+                        None,
+                        Some(("Created device 'qa-box'.", false)),
+                    );
+                    assert!(p.table_rect.is_none());
+                    assert!(p.error_retry_rect.is_none());
+                    assert!(p.header_left_max_x <= p.header_right_min_x + 0.5);
+                    empty_cta = p.empty_new_device_rect;
+                });
+                empty_out.textures_delta.clear();
+                let cta_rect = empty_cta.expect("empty state must show New device button");
+                assert!(cta_rect.max.x <= win_w && cta_rect.min.x >= 0.0);
+            }
+        }
+
+        // Check error-state Refresh CTA click.
+        let retry_ctx = egui::Context::default();
+        crate::fonts::install(&retry_ctx);
+        crate::theme::install(&retry_ctx);
+        let retry_vp = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let mut retry_center = pos2(0.0, 0.0);
+        let mut init_retry = retry_ctx.run_ui(
+            RawInput {
+                screen_rect: Some(retry_vp),
+                ..RawInput::default()
+            },
+            |ui| {
+                let p = super::draw_devices_screen_panel(
+                    ui,
+                    &[],
+                    true,
+                    false,
+                    Some("Network timeout."),
+                    None,
+                );
+                retry_center = p
+                    .error_retry_rect
+                    .expect("retry button must exist")
+                    .center();
+            },
+        );
+        init_retry.textures_delta.clear();
+        let mut retried = false;
+        for pressed in [true, false] {
+            let mut out = retry_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(retry_vp),
+                    events: vec![
+                        egui::Event::PointerMoved(retry_center),
+                        egui::Event::PointerButton {
+                            pos: retry_center,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let p = super::draw_devices_screen_panel(
+                        ui,
+                        &[],
+                        true,
+                        false,
+                        Some("Network timeout."),
+                        None,
+                    );
+                    retried |= p.refresh;
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            retried,
+            "click on error recovery Refresh must trigger reload"
+        );
+
+        // Verify row action clicks (Attach, Start, AttachWithApproval) and Refresh/New device.
+        let click_ctx = egui::Context::default();
+        crate::fonts::install(&click_ctx);
+        crate::theme::install(&click_ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1508.0, 756.0));
+        let mut action_centers = Vec::new();
+        let mut refresh_center = pos2(0.0, 0.0);
+        let mut new_center = pos2(0.0, 0.0);
+        for _ in 0..4 {
+            let mut out = click_ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(rect),
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let p = super::draw_devices_screen_panel(ui, &devices, true, false, None, None);
+                    action_centers = p.action_rects.iter().map(|r| r.center()).collect();
+                    refresh_center = p.refresh_rect.center();
+                    new_center = p.new_device_rect.center();
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert_eq!(action_centers.len(), 4);
+
+        let click_at = |pos: egui::Pos2, loading: bool| -> super::DevicesScreenOutput {
+            let mut result = None;
+            for pressed in [true, false] {
+                let mut out = click_ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(rect),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        result = Some(super::draw_devices_screen_panel(
+                            ui, &devices, true, loading, None, None,
+                        ));
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            result.expect("click output must exist")
+        };
+
+        assert!(matches!(
+            click_at(action_centers[0], false).click,
+            Some(super::DeviceClick::Attach(ref d)) if d.id == 1
+        ));
+        assert!(matches!(
+            click_at(action_centers[2], false).click,
+            Some(super::DeviceClick::Start(ref d)) if d.id == 3
+        ));
+        assert!(matches!(
+            click_at(action_centers[3], false).click,
+            Some(super::DeviceClick::AttachWithApproval(ref d)) if d.id == 4
+        ));
+        assert!(click_at(refresh_center, false).refresh);
+        assert!(!click_at(refresh_center, true).refresh);
+        assert!(click_at(new_center, false).open_new);
     }
 }
