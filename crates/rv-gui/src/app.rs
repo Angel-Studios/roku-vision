@@ -11,8 +11,8 @@ use eframe::egui;
 use rv_engine::frame::{Rect as FrameRect, RgbaImage, encode_png};
 use rv_engine::{
     Account, AccountOptions, AudioSlot, CancellationToken, DeviceState, DeviceView, FirstActions,
-    OpenMode, Secret, Session, SessionOptions, SessionState, SessionView, SideloadResult,
-    SideloadView, StartOptions, StateName, TokenStore,
+    NewDevice, OpenMode, Secret, Session, SessionOptions, SessionState, SessionView,
+    SideloadResult, SideloadView, StartOptions, StateName, TokenStore,
 };
 
 use crate::audio::{AudioControl, AudioOutput, OutputState, sound_row};
@@ -57,6 +57,16 @@ const TOKEN_STORE_HELPER: &str =
 const DEVICES_ROW_HEIGHT: f32 = 44.0;
 const DEVICES_ACTION_WIDTH: f32 = 74.0;
 const DEVICES_ACTION_WIDTH_COMPACT: f32 = 68.0;
+const MODAL_WIDTH_COMPACT: f32 = 400.0;
+const MODAL_WIDTH_STANDARD: f32 = 420.0;
+const MODAL_WIDTH_WIDE: f32 = 440.0;
+const MODAL_LABEL_WIDTH: f32 = 96.0;
+const NEW_DEVICE_INPUT_ID: &str = "rv-new-device-name-input";
+const START_RUNTIME_INPUT_ID: &str = "rv-start-runtime-input";
+const SIDELOAD_INPUT_ID: &str = "rv-sideload-path-input";
+const SNAPSHOT_INPUT_ID: &str = "rv-snapshot-name-input";
+const NO_DEV_PASSWORD_NOTICE: &str = "No developer password is set. Pass --dev-password-file or set RCE_DEV_PASSWORD before a sideload.";
+const SIDELOAD_HELPER: &str = "Enter a .zip file path. You can also drop a .zip file on the video.";
 
 /// Shared output slot filled by [`RvApp`] and read by [`crate::run`].
 #[derive(Default)]
@@ -88,6 +98,7 @@ enum Dialog {
         kind: String,
         error: Option<String>,
         busy: bool,
+        needs_focus: bool,
     },
     Start {
         device: DeviceView,
@@ -103,11 +114,13 @@ enum Dialog {
     Sideload {
         path: String,
         error: Option<String>,
+        needs_focus: bool,
     },
     Snapshot {
         device_id: i64,
         name: String,
         error: Option<String>,
+        needs_focus: bool,
     },
     StopConfirm {
         run_id: Option<i64>,
@@ -123,7 +136,7 @@ enum DeviceClick {
 enum DialogEvent {
     Close { to_devices: bool },
     Open(Box<SessionOptions>),
-    CreateDevice { name: String, kind: String },
+    CreateDevice(NewDevice),
     SideloadInstall(PathBuf),
     SideloadRemove,
     Snapshot { device_id: i64, name: String },
@@ -203,10 +216,19 @@ impl RvApp {
         window: WindowOptions,
         outcome: Arc<Mutex<OutcomeSlot>>,
     ) -> Self {
-        crate::fonts::install(&cc.egui_ctx);
-        theme::install(&cc.egui_ctx);
+        Self::build(&cc.egui_ctx, inputs, window, outcome)
+    }
 
-        let repaint_ctx = cc.egui_ctx.clone();
+    fn build(
+        ctx: &egui::Context,
+        inputs: GuiInputs,
+        window: WindowOptions,
+        outcome: Arc<Mutex<OutcomeSlot>>,
+    ) -> Self {
+        crate::fonts::install(ctx);
+        theme::install(ctx);
+
+        let repaint_ctx = ctx.clone();
         let notify = Arc::new(move || repaint_ctx.request_repaint());
 
         let (account, token_error) = match inputs.token {
@@ -348,9 +370,16 @@ impl RvApp {
                         self.controller.load_devices();
                     }
                     Err(err) => {
-                        if let Some(Dialog::NewDevice { error, busy, .. }) = &mut self.dialog {
+                        if let Some(Dialog::NewDevice {
+                            error,
+                            busy,
+                            needs_focus,
+                            ..
+                        }) = &mut self.dialog
+                        {
                             *busy = false;
                             *error = Some(err.message().to_owned());
+                            *needs_focus = true;
                         } else {
                             self.set_message(err.message().to_owned(), true, now);
                         }
@@ -788,6 +817,7 @@ impl RvApp {
                 kind: String::from("stb"),
                 error: None,
                 busy: false,
+                needs_focus: true,
             });
         }
         if let Some(action) = output.click {
@@ -922,7 +952,7 @@ impl RvApp {
                 // Overlay HUD banners draw above the viewport with no layout shift.
                 self.draw_viewer_hud_overlays(ui, rect, compact, view);
 
-                if view.is_some() && !is_end {
+                if view.is_some() && !is_end && self.dialog.is_none() {
                     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
                     if hovering {
                         draw_drop_overlay(ui, rect, compact);
@@ -957,6 +987,7 @@ impl RvApp {
                     self.dialog = Some(Dialog::Sideload {
                         path: String::new(),
                         error: None,
+                        needs_focus: true,
                     });
                 }
                 PanelAction::Snapshot => {
@@ -964,6 +995,7 @@ impl RvApp {
                         device_id: view.device_id,
                         name: String::new(),
                         error: None,
+                        needs_focus: true,
                     });
                 }
                 PanelAction::Still => {
@@ -1071,253 +1103,12 @@ impl RvApp {
     }
 
     fn draw_dialog(&mut self, ctx: &egui::Context) {
-        let mut event: Option<DialogEvent> = None;
-        let default_start = self.defaults.start.clone();
-        let error_color = theme::palette_for(ctx).danger_fg;
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        let output = draw_dialog_modal(ctx, dialog, &self.defaults, self.dev_password.is_some());
 
-        match self.dialog.as_mut() {
-            Some(Dialog::NewDevice {
-                name,
-                kind,
-                error,
-                busy,
-            }) => {
-                egui::Modal::new(egui::Id::unique("rv-new-device-dialog")).show(ctx, |ui| {
-                    ui.heading("New device");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Name:");
-                        ui.text_edit_singleline(name);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Type:");
-                        ui.radio_value(kind, String::from("stb"), "stb");
-                        ui.radio_value(kind, String::from("tv"), "tv");
-                    });
-                    if let Some(text) = error.as_deref() {
-                        ui.colored_label(error_color, text);
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!*busy, egui::Button::new("Create"))
-                            .clicked()
-                        {
-                            event = Some(DialogEvent::CreateDevice {
-                                name: name.clone(),
-                                kind: kind.clone(),
-                            });
-                        }
-                        if ui.button("Cancel").clicked() {
-                            event = Some(DialogEvent::Close { to_devices: false });
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Start {
-                device,
-                choices,
-                form,
-                error,
-            }) => {
-                egui::Modal::new(egui::Id::unique("rv-start-dialog")).show(ctx, |ui| {
-                    ui.heading(format!("Start {}", device.name));
-                    ui.add_space(8.0);
-                    match choices.as_ref() {
-                        None => {
-                            if let Some(text) = error.as_deref() {
-                                ui.colored_label(error_color, text);
-                            } else {
-                                ui.label("Wait for the snapshots and firmware.");
-                            }
-                            ui.add_space(8.0);
-                            if ui.button("Cancel").clicked() {
-                                event = Some(DialogEvent::Close { to_devices: false });
-                            }
-                        }
-                        Some(loaded) => {
-                            if form.snapshot >= loaded.snapshots.len() {
-                                form.snapshot = 0;
-                            }
-                            if form.firmware >= loaded.firmware.len() {
-                                form.firmware = 0;
-                            }
-                            let selected_snapshot = loaded
-                                .snapshots
-                                .get(form.snapshot)
-                                .map_or("", |item| item.label.as_str());
-                            egui::ComboBox::from_label("Snapshot")
-                                .selected_text(selected_snapshot)
-                                .show_ui(ui, |ui| {
-                                    for (index, item) in loaded.snapshots.iter().enumerate() {
-                                        ui.selectable_value(&mut form.snapshot, index, &item.label);
-                                    }
-                                });
-                            let selected_firmware = loaded
-                                .firmware
-                                .get(form.firmware)
-                                .map_or("", |item| item.label.as_str());
-                            egui::ComboBox::from_label("Firmware")
-                                .selected_text(selected_firmware)
-                                .show_ui(ui, |ui| {
-                                    for (index, item) in loaded.firmware.iter().enumerate() {
-                                        ui.selectable_value(&mut form.firmware, index, &item.label);
-                                    }
-                                });
-                            ui.horizontal(|ui| {
-                                ui.label("Max runtime:");
-                                ui.text_edit_singleline(&mut form.max_runtime);
-                            });
-                            if let Some(text) = error.as_deref() {
-                                ui.colored_label(error_color, text);
-                            }
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Start").clicked() {
-                                    match start_options(form, loaded, &default_start) {
-                                        Ok(start) => {
-                                            let options = build_session_options(
-                                                &self.defaults,
-                                                device.id.to_string(),
-                                                OpenMode::Auto,
-                                                start,
-                                                false,
-                                            );
-                                            event = Some(DialogEvent::Open(Box::new(options)));
-                                        }
-                                        Err(msg) => {
-                                            *error = Some(msg);
-                                        }
-                                    }
-                                }
-                                if ui.button("Cancel").clicked() {
-                                    event = Some(DialogEvent::Close { to_devices: false });
-                                }
-                            });
-                        }
-                    }
-                });
-            }
-            Some(Dialog::Approval {
-                device,
-                options,
-                from_initial_open,
-            }) => {
-                egui::Modal::new(egui::Id::unique("rv-approval-dialog")).show(ctx, |ui| {
-                    ui.heading("Attach to run");
-                    ui.add_space(8.0);
-                    ui.label(approval_question(device));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Attach").clicked() {
-                            let mut approved = options.as_ref().clone();
-                            approved.allow_foreign = true;
-                            event = Some(DialogEvent::Open(Box::new(approved)));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            event = Some(DialogEvent::Close {
-                                to_devices: *from_initial_open,
-                            });
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Sideload { path, error }) => {
-                egui::Modal::new(egui::Id::unique("rv-sideload-dialog")).show(ctx, |ui| {
-                    ui.heading("Sideload");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Archive path:");
-                        ui.text_edit_singleline(path);
-                    });
-                    if let Some(text) = error.as_deref() {
-                        ui.colored_label(error_color, text);
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Install").clicked() {
-                            let trimmed = path.trim();
-                            if trimmed.is_empty() {
-                                *error = Some(String::from("Enter a .zip file path first."));
-                            } else if self.dev_password.is_none() {
-                                *error = Some(String::from(NO_DEV_PASSWORD_MESSAGE));
-                            } else {
-                                event = Some(DialogEvent::SideloadInstall(PathBuf::from(trimmed)));
-                            }
-                        }
-                        if ui.button("Remove").clicked() {
-                            if self.dev_password.is_none() {
-                                *error = Some(String::from(NO_DEV_PASSWORD_MESSAGE));
-                            } else {
-                                event = Some(DialogEvent::SideloadRemove);
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            event = Some(DialogEvent::Close { to_devices: false });
-                        }
-                    });
-                });
-            }
-            Some(Dialog::Snapshot {
-                device_id,
-                name,
-                error,
-            }) => {
-                egui::Modal::new(egui::Id::unique("rv-snapshot-dialog")).show(ctx, |ui| {
-                    ui.heading("Snapshot");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Name:");
-                        ui.text_edit_singleline(name);
-                    });
-                    if let Some(text) = error.as_deref() {
-                        ui.colored_label(error_color, text);
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            let trimmed = name.trim();
-                            if trimmed.is_empty() {
-                                *error = Some(String::from("Enter a snapshot name first."));
-                            } else {
-                                event = Some(DialogEvent::Snapshot {
-                                    device_id: *device_id,
-                                    name: trimmed.to_owned(),
-                                });
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            event = Some(DialogEvent::Close { to_devices: false });
-                        }
-                    });
-                });
-            }
-            Some(Dialog::StopConfirm { run_id }) => {
-                egui::Modal::new(egui::Id::unique("rv-stop-dialog")).show(ctx, |ui| {
-                    ui.heading("Stop device");
-                    ui.add_space(8.0);
-                    let question = match run_id {
-                        Some(id) => {
-                            format!("Stop the device? Run {id} ends, and the cost stops.")
-                        }
-                        None => String::from("Stop the device? The run ends, and the cost stops."),
-                    };
-                    ui.label(question);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Stop").clicked() {
-                            event = Some(DialogEvent::StopSession);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            event = Some(DialogEvent::Close { to_devices: false });
-                        }
-                    });
-                });
-            }
-            None => {}
-        }
-
-        if let Some(event) = event {
+        if let Some(event) = output.event {
             match event {
                 DialogEvent::Close { to_devices } => {
                     self.dialog = None;
@@ -1329,21 +1120,12 @@ impl RvApp {
                     self.dialog = None;
                     self.begin_open(*options);
                 }
-                DialogEvent::CreateDevice { name, kind } => {
-                    match new_device_request(&name, &kind) {
-                        Ok(request) => {
-                            if let Some(Dialog::NewDevice { error, busy, .. }) = &mut self.dialog {
-                                *error = None;
-                                *busy = true;
-                            }
-                            self.controller.create_device(request);
-                        }
-                        Err(msg) => {
-                            if let Some(Dialog::NewDevice { error, .. }) = &mut self.dialog {
-                                *error = Some(msg);
-                            }
-                        }
+                DialogEvent::CreateDevice(request) => {
+                    if let Some(Dialog::NewDevice { error, busy, .. }) = &mut self.dialog {
+                        *error = None;
+                        *busy = true;
                     }
+                    self.controller.create_device(request);
                 }
                 DialogEvent::SideloadInstall(path) => {
                     self.dialog = None;
@@ -1371,6 +1153,35 @@ impl RvApp {
                         self.controller.stop(session);
                     }
                 }
+            }
+        }
+    }
+
+    fn release_viewer_input_for_dialog(&mut self, view: Option<&SessionView>, now: Instant) {
+        if self.screen != Screen::Viewer {
+            return;
+        }
+        let is_end = view.is_some_and(|item| item.state.is_end());
+        if is_end {
+            if !self.was_end_state {
+                self.translator.reset();
+                self.tracker.reset();
+                self.was_end_state = true;
+            }
+        } else if view.is_some() {
+            self.was_end_state = false;
+            let mut commands = self.translator.translate(&[], false);
+            commands.extend(self.tracker.update(None));
+            if let Some(input) = self.input.as_ref() {
+                for command in commands {
+                    input.send(command);
+                }
+            }
+        }
+
+        if let Some(errors) = self.input.as_ref().map(InputHandle::take_errors) {
+            for err in errors {
+                self.set_message(err, true, now);
             }
         }
     }
@@ -1410,6 +1221,34 @@ impl RvApp {
             for err in errors {
                 self.set_message(err, true, now);
             }
+        }
+    }
+
+    fn draw_ui_and_handle_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        view: Option<&SessionView>,
+        now: Instant,
+    ) {
+        let pointer_button = match self.screen {
+            Screen::Token => {
+                self.draw_token_screen(ui);
+                None
+            }
+            Screen::Devices => {
+                self.draw_devices_screen(ui);
+                None
+            }
+            Screen::Viewer => self.draw_viewer_screen(ui, ctx, view, now),
+        };
+        let dialog_was_open = self.dialog.is_some();
+        self.draw_dialog(ctx);
+
+        if viewer_input_allowed(dialog_was_open, self.dialog.is_some()) {
+            self.process_viewer_input(ctx, view, pointer_button, now);
+        } else {
+            self.release_viewer_input_for_dialog(view, now);
         }
     }
 
@@ -1476,20 +1315,7 @@ impl eframe::App for RvApp {
         self.log_stats_and_events(now, view.as_ref());
         self.expire_message(now);
 
-        let pointer_button = match self.screen {
-            Screen::Token => {
-                self.draw_token_screen(ui);
-                None
-            }
-            Screen::Devices => {
-                self.draw_devices_screen(ui);
-                None
-            }
-            Screen::Viewer => self.draw_viewer_screen(ui, &ctx, view.as_ref(), now),
-        };
-        self.draw_dialog(&ctx);
-
-        self.process_viewer_input(&ctx, view.as_ref(), pointer_button, now);
+        self.draw_ui_and_handle_input(ui, &ctx, view.as_ref(), now);
         self.update_title(&ctx, view.as_ref());
         self.publish_outcome(now, false);
 
@@ -1499,6 +1325,1000 @@ impl eframe::App for RvApp {
     fn on_exit(&mut self) {
         self.stop_feeder();
         self.publish_outcome(Instant::now(), true);
+    }
+}
+
+fn viewer_input_allowed(dialog_was_open: bool, dialog_is_open: bool) -> bool {
+    !dialog_was_open && !dialog_is_open
+}
+
+struct DialogDrawOutput {
+    event: Option<DialogEvent>,
+    #[cfg(test)]
+    modal_rect: egui::Rect,
+    #[cfg(test)]
+    snapshot_combo_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    firmware_combo_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    runtime_input_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    primary_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    cancel_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    remove_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    input_id: Option<egui::Id>,
+    #[cfg(test)]
+    secondary_field_rect: Option<egui::Rect>,
+    #[cfg(test)]
+    primary_field_rect: Option<egui::Rect>,
+}
+
+fn modal_inner_width(ctx: &egui::Context, target_outer_width: f32) -> f32 {
+    let viewport_w = ctx.content_rect().width();
+    let max_outer = if viewport_w.is_finite() && viewport_w > 0.0 {
+        (viewport_w - theme::SPACE_6 * 2.0).max(260.0)
+    } else {
+        target_outer_width
+    };
+    let outer = target_outer_width.min(max_outer);
+    (outer - theme::SPACE_5 * 2.0).max(200.0)
+}
+
+fn modal_max_body_height(ctx: &egui::Context, header_h: f32) -> f32 {
+    let viewport_h = ctx.content_rect().height();
+    if viewport_h.is_finite() && viewport_h > 0.0 {
+        // Leave room for the outer margin, the inner margin, the header, and the footer.
+        let fixed_h =
+            theme::SPACE_4 * 2.0 + theme::SPACE_5 * 2.0 + theme::SPACE_5 + theme::CONTROL_HEIGHT;
+        (viewport_h - fixed_h - header_h).max(80.0)
+    } else {
+        480.0
+    }
+}
+
+fn modal_form_columns(inner_w: f32) -> (f32, f32) {
+    let label_w = MODAL_LABEL_WIDTH.min((inner_w * 0.32).max(72.0));
+    let field_w = (inner_w - label_w - theme::SPACE_3).max(120.0);
+    (label_w, field_w)
+}
+
+fn text_input_submitted(ui: &egui::Ui, had_focus: bool, input_id: egui::Id) -> bool {
+    had_focus
+        && !ui.memory(|m| m.has_focus(input_id))
+        && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any())
+}
+
+fn show_dialog_modal<R>(
+    ctx: &egui::Context,
+    id_salt: &str,
+    title: &str,
+    target_outer_width: f32,
+    content: impl FnOnce(&mut egui::Ui, f32, f32) -> R,
+) -> egui::ModalResponse<(R, egui::Rect)> {
+    let palette = theme::palette_for(ctx);
+    let inner_w = modal_inner_width(ctx, target_outer_width);
+    egui::Modal::new(egui::Id::unique(id_salt))
+        .frame(theme::modal_frame(ctx))
+        .backdrop_color(palette.modal_backdrop)
+        .show(ctx, |ui| {
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+
+            let header_top = ui.cursor().min.y;
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(title)
+                        .text_style(theme::subheading_style())
+                        .color(palette.text_primary),
+                )
+                .wrap(),
+            );
+            ui.add_space(theme::SPACE_3);
+            theme::hairline_separator(ui);
+            ui.add_space(theme::SPACE_4);
+            let header_h = (ui.cursor().min.y - header_top).max(0.0);
+
+            let max_body_h = modal_max_body_height(ctx, header_h);
+            let inner = content(ui, inner_w, max_body_h);
+            let outer_rect = ui.min_rect().expand(theme::SPACE_5);
+            (inner, outer_rect)
+        })
+}
+
+fn draw_modal_body<R>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    inner_w: f32,
+    max_body_h: f32,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::ScrollArea::vertical()
+        .id_salt((id_salt, "body-scroll"))
+        .auto_shrink([false, true])
+        .max_height(max_body_h)
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            body(ui)
+        })
+        .inner
+}
+
+fn draw_form_row<R>(
+    ui: &mut egui::Ui,
+    inner_w: f32,
+    label: &str,
+    control: impl FnOnce(&mut egui::Ui, f32, egui::Id) -> R,
+) -> R {
+    let palette = theme::palette_for(ui.ctx());
+    let (label_w, field_w) = modal_form_columns(inner_w);
+    ui.allocate_ui_with_layout(
+        egui::vec2(inner_w, theme::CONTROL_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.set_min_height(theme::CONTROL_HEIGHT);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let label_id = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(label_w, theme::CONTROL_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(label_w);
+                        ui.set_max_width(label_w);
+                        ui.set_min_height(theme::CONTROL_HEIGHT);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(label)
+                                    .font(theme::medium_font(13.0))
+                                    .color(palette.text_secondary),
+                            )
+                            .truncate(),
+                        )
+                        .id
+                    },
+                )
+                .inner;
+            ui.add_space(theme::SPACE_3);
+            ui.allocate_ui_with_layout(
+                egui::vec2(field_w, theme::CONTROL_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(field_w);
+                    ui.set_max_width(field_w);
+                    ui.set_min_height(theme::CONTROL_HEIGHT);
+                    ui.spacing_mut().interact_size.y = theme::CONTROL_HEIGHT;
+                    control(ui, field_w, label_id)
+                },
+            )
+            .inner
+        },
+    )
+    .inner
+}
+
+fn paint_combo_chevron(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    visuals: &egui::style::WidgetVisuals,
+    is_open: bool,
+) {
+    let icon = if is_open { Icon::Up } else { Icon::Down };
+    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(12.0));
+    icons::paint_icon(ui.painter(), icon_rect, icon, visuals.fg_stroke.color);
+}
+
+fn draw_modal_footer(
+    ui: &mut egui::Ui,
+    inner_w: f32,
+    buttons: impl FnOnce(&mut egui::Ui) -> (Option<egui::Response>, egui::Response),
+) -> (Option<egui::Response>, egui::Response) {
+    ui.add_space(theme::SPACE_5);
+    ui.allocate_ui_with_layout(
+        egui::vec2(inner_w, theme::CONTROL_HEIGHT),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.set_min_height(theme::CONTROL_HEIGHT);
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            buttons(ui)
+        },
+    )
+    .inner
+}
+
+fn draw_dialog_modal(
+    ctx: &egui::Context,
+    dialog: &mut Dialog,
+    defaults: &SessionOptions,
+    has_dev_password: bool,
+) -> DialogDrawOutput {
+    let mut event: Option<DialogEvent> = None;
+    let default_start = defaults.start.clone();
+    let palette = theme::palette_for(ctx);
+
+    #[cfg(test)]
+    let mut snapshot_combo_rect = None;
+    #[cfg(test)]
+    let mut firmware_combo_rect = None;
+    #[cfg(test)]
+    let mut runtime_input_rect = None;
+    #[cfg(test)]
+    let mut primary_rect = None;
+    #[cfg(test)]
+    let mut cancel_rect = None;
+    #[cfg(test)]
+    let mut remove_rect = None;
+    #[cfg(test)]
+    let mut input_id_out = None;
+    #[cfg(test)]
+    let mut primary_field_rect = None;
+    #[cfg(test)]
+    let mut secondary_field_rect = None;
+
+    let modal_rect = match dialog {
+        Dialog::NewDevice {
+            name,
+            kind,
+            error,
+            busy,
+            needs_focus,
+        } => {
+            let input_id = egui::Id::unique(NEW_DEVICE_INPUT_ID);
+            #[cfg(test)]
+            {
+                input_id_out = Some(input_id);
+            }
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-new-device-dialog",
+                "New device",
+                MODAL_WIDTH_STANDARD,
+                |ui, inner_w, max_body_h| {
+                    let submit_enter =
+                        draw_modal_body(ui, "rv-new-device-dialog", inner_w, max_body_h, |ui| {
+                            let submit_enter = ui
+                                .add_enabled_ui(!*busy, |ui| {
+                                    let had_focus = ui.memory(|m| m.has_focus(input_id));
+                                    let name_resp = draw_form_row(
+                                        ui,
+                                        inner_w,
+                                        "Name",
+                                        |ui, field_w, label_id| {
+                                            let resp = theme::text_input(
+                                                ui,
+                                                input_id,
+                                                name,
+                                                "Device name",
+                                                field_w,
+                                            )
+                                            .labelled_by(label_id);
+                                            #[cfg(test)]
+                                            {
+                                                primary_field_rect =
+                                                    Some(egui::Rect::from_min_size(
+                                                        egui::pos2(
+                                                            resp.rect.min.x - theme::SPACE_3,
+                                                            resp.rect.min.y,
+                                                        ),
+                                                        egui::vec2(field_w, theme::CONTROL_HEIGHT),
+                                                    ));
+                                            }
+                                            resp
+                                        },
+                                    );
+                                    if name_resp.changed() {
+                                        *error = None;
+                                    }
+                                    let submitted = text_input_submitted(ui, had_focus, input_id);
+                                    if !*busy && *needs_focus && !ui.is_sizing_pass() {
+                                        *needs_focus = false;
+                                        name_resp.request_focus();
+                                        ui.ctx().request_repaint();
+                                    }
+                                    ui.add_space(theme::SPACE_3);
+                                    let type_clicked =
+                                        draw_form_row(ui, inner_w, "Type", |ui, field_w, _| {
+                                            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                            let half = ((field_w - theme::SPACE_2) * 0.5).max(48.0);
+                                            let size = egui::vec2(half, theme::CONTROL_HEIGHT);
+                                            let stb = theme::segmented_option(
+                                                ui,
+                                                "stb",
+                                                kind == "stb",
+                                                size,
+                                            );
+                                            let tv = theme::segmented_option(
+                                                ui,
+                                                "tv",
+                                                kind == "tv",
+                                                size,
+                                            );
+                                            #[cfg(test)]
+                                            {
+                                                secondary_field_rect =
+                                                    Some(stb.rect.union(tv.rect));
+                                            }
+                                            let mut clicked = false;
+                                            if stb.clicked() {
+                                                *kind = String::from("stb");
+                                                *error = None;
+                                                clicked = true;
+                                            }
+                                            if tv.clicked() {
+                                                *kind = String::from("tv");
+                                                *error = None;
+                                                clicked = true;
+                                            }
+                                            clicked
+                                        });
+                                    submitted && !type_clicked
+                                })
+                                .inner;
+
+                            if let Some(text) = error.as_deref() {
+                                ui.add_space(theme::SPACE_3);
+                                theme::alert_banner(ui, theme::StatusTone::Danger, text);
+                            }
+                            submit_enter
+                        });
+
+                    let create_size = egui::vec2(88.0, theme::CONTROL_HEIGHT);
+                    let (create_btn, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                        let create = ui
+                            .add_enabled_ui(!*busy, |ui| {
+                                if *busy {
+                                    theme::busy_icon_button(
+                                        ui,
+                                        theme::ButtonKind::Primary,
+                                        "Create",
+                                        "Create",
+                                        create_size,
+                                        14.0,
+                                        true,
+                                        |_, _, _| {},
+                                    )
+                                } else {
+                                    theme::primary_button_sized(ui, "Create", create_size)
+                                }
+                            })
+                            .inner;
+                        let cancel = ui
+                            .add_enabled_ui(!*busy, |ui| theme::secondary_button(ui, "Cancel"))
+                            .inner;
+                        (Some(create), cancel)
+                    });
+
+                    let create_clicked = create_btn.as_ref().is_some_and(egui::Response::clicked);
+                    #[cfg(test)]
+                    {
+                        primary_rect = create_btn.map(|resp| resp.rect);
+                        cancel_rect = Some(cancel_btn.rect);
+                    }
+                    if !*busy && cancel_btn.clicked() {
+                        event = Some(DialogEvent::Close { to_devices: false });
+                    } else if !*busy && (create_clicked || submit_enter) {
+                        match new_device_request(name, kind) {
+                            Ok(request) => {
+                                event = Some(DialogEvent::CreateDevice(request));
+                            }
+                            Err(msg) => {
+                                *error = Some(msg);
+                                ui.memory_mut(|m| m.request_focus(input_id));
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    }
+                },
+            );
+            if event.is_none() && !*busy && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close { to_devices: false });
+            }
+            modal.inner.1
+        }
+        Dialog::Start {
+            device,
+            choices,
+            form,
+            error,
+        } => {
+            let runtime_id = egui::Id::unique(START_RUNTIME_INPUT_ID);
+            #[cfg(test)]
+            {
+                input_id_out = Some(runtime_id);
+            }
+            let title = format!("Start {}", device.name);
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-start-dialog",
+                &title,
+                MODAL_WIDTH_WIDE,
+                |ui, inner_w, max_body_h| match choices.as_ref() {
+                    None => {
+                        draw_modal_body(ui, "rv-start-dialog", inner_w, max_body_h, |ui| {
+                            if let Some(text) = error.as_deref() {
+                                theme::alert_banner(ui, theme::StatusTone::Danger, text);
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                    ui.add(
+                                        egui::Spinner::new().size(16.0).color(palette.accent_text),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(
+                                                "Wait for the snapshots and firmware.",
+                                            )
+                                            .font(egui::FontId::new(
+                                                theme::FONT_SIZE_BODY,
+                                                egui::FontFamily::Proportional,
+                                            ))
+                                            .color(palette.text_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                        });
+                        let (_, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                            (None, theme::secondary_button(ui, "Cancel"))
+                        });
+                        #[cfg(test)]
+                        {
+                            cancel_rect = Some(cancel_btn.rect);
+                        }
+                        if cancel_btn.clicked() {
+                            event = Some(DialogEvent::Close { to_devices: false });
+                        }
+                    }
+                    Some(loaded) => {
+                        let submit_enter =
+                            draw_modal_body(ui, "rv-start-dialog", inner_w, max_body_h, |ui| {
+                                if form.snapshot >= loaded.snapshots.len() {
+                                    form.snapshot = 0;
+                                }
+                                if form.firmware >= loaded.firmware.len() {
+                                    form.firmware = 0;
+                                }
+                                let selected_snapshot = loaded
+                                    .snapshots
+                                    .get(form.snapshot)
+                                    .map_or("", |item| item.label.as_str());
+                                let _snap_resp = draw_form_row(
+                                    ui,
+                                    inner_w,
+                                    "Snapshot",
+                                    |ui, field_w, label_id| {
+                                        egui::ComboBox::from_id_salt("rv-start-snapshot")
+                                            .width(field_w)
+                                            .truncate()
+                                            .selected_text(selected_snapshot)
+                                            .icon(paint_combo_chevron)
+                                            .show_ui(ui, |ui| {
+                                                for (index, item) in
+                                                    loaded.snapshots.iter().enumerate()
+                                                {
+                                                    ui.selectable_value(
+                                                        &mut form.snapshot,
+                                                        index,
+                                                        &item.label,
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .labelled_by(label_id)
+                                    },
+                                );
+                                #[cfg(test)]
+                                {
+                                    snapshot_combo_rect = Some(_snap_resp.rect);
+                                }
+
+                                ui.add_space(theme::SPACE_3);
+
+                                let selected_firmware = loaded
+                                    .firmware
+                                    .get(form.firmware)
+                                    .map_or("", |item| item.label.as_str());
+                                let _fw_resp = draw_form_row(
+                                    ui,
+                                    inner_w,
+                                    "Firmware",
+                                    |ui, field_w, label_id| {
+                                        egui::ComboBox::from_id_salt("rv-start-firmware")
+                                            .width(field_w)
+                                            .truncate()
+                                            .selected_text(selected_firmware)
+                                            .icon(paint_combo_chevron)
+                                            .show_ui(ui, |ui| {
+                                                for (index, item) in
+                                                    loaded.firmware.iter().enumerate()
+                                                {
+                                                    ui.selectable_value(
+                                                        &mut form.firmware,
+                                                        index,
+                                                        &item.label,
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                            .labelled_by(label_id)
+                                    },
+                                );
+                                #[cfg(test)]
+                                {
+                                    firmware_combo_rect = Some(_fw_resp.rect);
+                                }
+
+                                ui.add_space(theme::SPACE_3);
+
+                                let had_focus = ui.memory(|m| m.has_focus(runtime_id));
+                                let runtime_resp = draw_form_row(
+                                    ui,
+                                    inner_w,
+                                    "Max runtime",
+                                    |ui, field_w, label_id| {
+                                        let resp = theme::text_input(
+                                            ui,
+                                            runtime_id,
+                                            &mut form.max_runtime,
+                                            "1h",
+                                            field_w,
+                                        )
+                                        .labelled_by(label_id);
+                                        #[cfg(test)]
+                                        {
+                                            runtime_input_rect = Some(egui::Rect::from_min_size(
+                                                egui::pos2(
+                                                    resp.rect.min.x - theme::SPACE_3,
+                                                    resp.rect.min.y,
+                                                ),
+                                                egui::vec2(field_w, theme::CONTROL_HEIGHT),
+                                            ));
+                                        }
+                                        resp
+                                    },
+                                );
+                                if runtime_resp.changed() {
+                                    *error = None;
+                                }
+                                let submit_enter = text_input_submitted(ui, had_focus, runtime_id);
+
+                                if let Some(text) = error.as_deref() {
+                                    ui.add_space(theme::SPACE_3);
+                                    theme::alert_banner(ui, theme::StatusTone::Danger, text);
+                                }
+                                submit_enter
+                            });
+
+                        let (start_btn, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                            let start = theme::primary_button(ui, "Start");
+                            let cancel = theme::secondary_button(ui, "Cancel");
+                            (Some(start), cancel)
+                        });
+                        let start_clicked = start_btn.as_ref().is_some_and(egui::Response::clicked);
+                        #[cfg(test)]
+                        {
+                            primary_rect = start_btn.map(|resp| resp.rect);
+                            cancel_rect = Some(cancel_btn.rect);
+                        }
+                        if cancel_btn.clicked() {
+                            event = Some(DialogEvent::Close { to_devices: false });
+                        } else if start_clicked || submit_enter {
+                            match start_options(form, loaded, &default_start) {
+                                Ok(start) => {
+                                    let options = build_session_options(
+                                        defaults,
+                                        device.id.to_string(),
+                                        OpenMode::Auto,
+                                        start,
+                                        false,
+                                    );
+                                    event = Some(DialogEvent::Open(Box::new(options)));
+                                }
+                                Err(msg) => {
+                                    *error = Some(msg);
+                                    ui.memory_mut(|m| m.request_focus(runtime_id));
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+            if event.is_none() && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close { to_devices: false });
+            }
+            modal.inner.1
+        }
+        Dialog::Approval {
+            device,
+            options,
+            from_initial_open,
+        } => {
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-approval-dialog",
+                "Attach to run",
+                MODAL_WIDTH_COMPACT,
+                |ui, inner_w, max_body_h| {
+                    draw_modal_body(ui, "rv-approval-dialog", inner_w, max_body_h, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(approval_question(device))
+                                    .font(egui::FontId::new(
+                                        theme::FONT_SIZE_BODY,
+                                        egui::FontFamily::Proportional,
+                                    ))
+                                    .color(palette.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    let (attach_btn, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                        let attach = theme::primary_button(ui, "Attach");
+                        let cancel = theme::secondary_button(ui, "Cancel");
+                        (Some(attach), cancel)
+                    });
+                    let attach_clicked = attach_btn.as_ref().is_some_and(egui::Response::clicked);
+                    #[cfg(test)]
+                    {
+                        primary_rect = attach_btn.map(|resp| resp.rect);
+                        cancel_rect = Some(cancel_btn.rect);
+                    }
+                    if cancel_btn.clicked() {
+                        event = Some(DialogEvent::Close {
+                            to_devices: *from_initial_open,
+                        });
+                    } else if attach_clicked {
+                        let mut approved = options.as_ref().clone();
+                        approved.allow_foreign = true;
+                        event = Some(DialogEvent::Open(Box::new(approved)));
+                    }
+                },
+            );
+            if event.is_none() && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close {
+                    to_devices: *from_initial_open,
+                });
+            }
+            modal.inner.1
+        }
+        Dialog::Sideload {
+            path,
+            error,
+            needs_focus,
+        } => {
+            let input_id = egui::Id::unique(SIDELOAD_INPUT_ID);
+            #[cfg(test)]
+            {
+                input_id_out = Some(input_id);
+            }
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-sideload-dialog",
+                "Sideload",
+                MODAL_WIDTH_WIDE,
+                |ui, inner_w, max_body_h| {
+                    let submit_enter =
+                        draw_modal_body(ui, "rv-sideload-dialog", inner_w, max_body_h, |ui| {
+                            if !has_dev_password {
+                                theme::alert_banner(
+                                    ui,
+                                    theme::StatusTone::Warning,
+                                    NO_DEV_PASSWORD_NOTICE,
+                                );
+                                ui.add_space(theme::SPACE_3);
+                            }
+                            let had_focus = ui.memory(|m| m.has_focus(input_id));
+                            let path_resp = draw_form_row(
+                                ui,
+                                inner_w,
+                                "Archive path",
+                                |ui, field_w, label_id| {
+                                    let resp = theme::text_input(
+                                        ui,
+                                        input_id,
+                                        path,
+                                        "/path/to/channel.zip",
+                                        field_w,
+                                    )
+                                    .labelled_by(label_id);
+                                    #[cfg(test)]
+                                    {
+                                        primary_field_rect = Some(egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                resp.rect.min.x - theme::SPACE_3,
+                                                resp.rect.min.y,
+                                            ),
+                                            egui::vec2(field_w, theme::CONTROL_HEIGHT),
+                                        ));
+                                    }
+                                    resp
+                                },
+                            );
+                            if path_resp.changed() {
+                                *error = None;
+                            }
+                            let submit_enter =
+                                has_dev_password && text_input_submitted(ui, had_focus, input_id);
+                            if *needs_focus && !ui.is_sizing_pass() {
+                                *needs_focus = false;
+                                path_resp.request_focus();
+                                ui.ctx().request_repaint();
+                            }
+
+                            ui.add_space(theme::SPACE_2);
+                            let (label_w, field_w) = modal_form_columns(inner_w);
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(label_w + theme::SPACE_3);
+                                let helper_resp = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(field_w, 16.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(field_w);
+                                            ui.set_max_width(field_w);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(SIDELOAD_HELPER)
+                                                        .font(egui::FontId::new(
+                                                            11.5,
+                                                            egui::FontFamily::Proportional,
+                                                        ))
+                                                        .color(palette.text_muted),
+                                                )
+                                                .wrap(),
+                                            )
+                                        },
+                                    )
+                                    .response;
+                                #[cfg(test)]
+                                {
+                                    secondary_field_rect = Some(helper_resp.rect);
+                                }
+                                #[cfg(not(test))]
+                                let _ = helper_resp;
+                            });
+
+                            if let Some(text) = error.as_deref() {
+                                ui.add_space(theme::SPACE_3);
+                                theme::alert_banner(ui, theme::StatusTone::Danger, text);
+                            }
+                            submit_enter
+                        });
+
+                    ui.add_space(theme::SPACE_5);
+                    let (install_btn, cancel_btn, remove_btn) = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(inner_w, theme::CONTROL_HEIGHT),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
+                                ui.set_min_height(theme::CONTROL_HEIGHT);
+                                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                                let install = ui
+                                    .add_enabled_ui(has_dev_password, |ui| {
+                                        theme::primary_button(ui, "Install")
+                                    })
+                                    .inner
+                                    .on_disabled_hover_text(NO_DEV_PASSWORD_NOTICE);
+                                let cancel = theme::secondary_button(ui, "Cancel");
+                                let left_w = ui.available_width().max(0.0);
+                                let remove = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(left_w, theme::CONTROL_HEIGHT),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_width(left_w);
+                                            ui.set_min_height(theme::CONTROL_HEIGHT);
+                                            ui.add_enabled_ui(has_dev_password, |ui| {
+                                                theme::danger_button(ui, "Remove")
+                                            })
+                                            .inner
+                                            .on_disabled_hover_text(NO_DEV_PASSWORD_NOTICE)
+                                        },
+                                    )
+                                    .inner;
+                                (install, cancel, remove)
+                            },
+                        )
+                        .inner;
+                    #[cfg(test)]
+                    {
+                        primary_rect = Some(install_btn.rect);
+                        cancel_rect = Some(cancel_btn.rect);
+                        remove_rect = Some(remove_btn.rect);
+                    }
+
+                    if cancel_btn.clicked() {
+                        event = Some(DialogEvent::Close { to_devices: false });
+                    } else if remove_btn.clicked() {
+                        if !has_dev_password {
+                            *error = Some(String::from(NO_DEV_PASSWORD_MESSAGE));
+                        } else {
+                            event = Some(DialogEvent::SideloadRemove);
+                        }
+                    } else if install_btn.clicked() || submit_enter {
+                        let trimmed = path.trim();
+                        if trimmed.is_empty() {
+                            *error = Some(String::from("Enter a .zip file path first."));
+                            ui.memory_mut(|m| m.request_focus(input_id));
+                            ui.ctx().request_repaint();
+                        } else if !has_dev_password {
+                            *error = Some(String::from(NO_DEV_PASSWORD_MESSAGE));
+                        } else {
+                            event = Some(DialogEvent::SideloadInstall(PathBuf::from(trimmed)));
+                        }
+                    }
+                },
+            );
+            if event.is_none() && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close { to_devices: false });
+            }
+            modal.inner.1
+        }
+        Dialog::Snapshot {
+            device_id,
+            name,
+            error,
+            needs_focus,
+        } => {
+            let input_id = egui::Id::unique(SNAPSHOT_INPUT_ID);
+            #[cfg(test)]
+            {
+                input_id_out = Some(input_id);
+            }
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-snapshot-dialog",
+                "Snapshot",
+                MODAL_WIDTH_STANDARD,
+                |ui, inner_w, max_body_h| {
+                    let submit_enter =
+                        draw_modal_body(ui, "rv-snapshot-dialog", inner_w, max_body_h, |ui| {
+                            let had_focus = ui.memory(|m| m.has_focus(input_id));
+                            let name_resp =
+                                draw_form_row(ui, inner_w, "Name", |ui, field_w, label_id| {
+                                    theme::text_input(ui, input_id, name, "Snapshot name", field_w)
+                                        .labelled_by(label_id)
+                                });
+                            if name_resp.changed() {
+                                *error = None;
+                            }
+                            let submit_enter = text_input_submitted(ui, had_focus, input_id);
+                            if *needs_focus && !ui.is_sizing_pass() {
+                                *needs_focus = false;
+                                name_resp.request_focus();
+                                ui.ctx().request_repaint();
+                            }
+
+                            if let Some(text) = error.as_deref() {
+                                ui.add_space(theme::SPACE_3);
+                                theme::alert_banner(ui, theme::StatusTone::Danger, text);
+                            }
+                            submit_enter
+                        });
+                    let (save_btn, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                        let save = theme::primary_button(ui, "Save");
+                        let cancel = theme::secondary_button(ui, "Cancel");
+                        (Some(save), cancel)
+                    });
+                    let save_clicked = save_btn.as_ref().is_some_and(egui::Response::clicked);
+                    #[cfg(test)]
+                    {
+                        primary_rect = save_btn.map(|resp| resp.rect);
+                        cancel_rect = Some(cancel_btn.rect);
+                    }
+                    if cancel_btn.clicked() {
+                        event = Some(DialogEvent::Close { to_devices: false });
+                    } else if save_clicked || submit_enter {
+                        let trimmed = name.trim();
+                        if trimmed.is_empty() {
+                            *error = Some(String::from("Enter a snapshot name first."));
+                            ui.memory_mut(|m| m.request_focus(input_id));
+                            ui.ctx().request_repaint();
+                        } else {
+                            event = Some(DialogEvent::Snapshot {
+                                device_id: *device_id,
+                                name: trimmed.to_owned(),
+                            });
+                        }
+                    }
+                },
+            );
+            if event.is_none() && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close { to_devices: false });
+            }
+            modal.inner.1
+        }
+        Dialog::StopConfirm { run_id } => {
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-stop-dialog",
+                "Stop device",
+                MODAL_WIDTH_COMPACT,
+                |ui, inner_w, max_body_h| {
+                    draw_modal_body(ui, "rv-stop-dialog", inner_w, max_body_h, |ui| {
+                        let question = match run_id {
+                            Some(id) => {
+                                format!("Stop the device? Run {id} ends, and the cost stops.")
+                            }
+                            None => {
+                                String::from("Stop the device? The run ends, and the cost stops.")
+                            }
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(question)
+                                    .font(egui::FontId::new(
+                                        theme::FONT_SIZE_BODY,
+                                        egui::FontFamily::Proportional,
+                                    ))
+                                    .color(palette.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    let (stop_btn, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                        let stop = theme::danger_button(ui, "Stop");
+                        let cancel = theme::secondary_button(ui, "Cancel");
+                        (Some(stop), cancel)
+                    });
+                    let stop_clicked = stop_btn.as_ref().is_some_and(egui::Response::clicked);
+                    #[cfg(test)]
+                    {
+                        primary_rect = stop_btn.map(|resp| resp.rect);
+                        cancel_rect = Some(cancel_btn.rect);
+                    }
+                    if cancel_btn.clicked() {
+                        event = Some(DialogEvent::Close { to_devices: false });
+                    } else if stop_clicked {
+                        event = Some(DialogEvent::StopSession);
+                    }
+                },
+            );
+            if event.is_none() && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close { to_devices: false });
+            }
+            modal.inner.1
+        }
+    };
+
+    #[cfg(not(test))]
+    let _ = modal_rect;
+
+    DialogDrawOutput {
+        event,
+        #[cfg(test)]
+        modal_rect,
+        #[cfg(test)]
+        snapshot_combo_rect,
+        #[cfg(test)]
+        firmware_combo_rect,
+        #[cfg(test)]
+        runtime_input_rect,
+        #[cfg(test)]
+        primary_rect,
+        #[cfg(test)]
+        cancel_rect,
+        #[cfg(test)]
+        remove_rect,
+        #[cfg(test)]
+        input_id: input_id_out,
+        #[cfg(test)]
+        secondary_field_rect,
+        #[cfg(test)]
+        primary_field_rect,
     }
 }
 
@@ -5399,5 +6219,1866 @@ mod tests {
         assert!(click_at(refresh_center, false).refresh);
         assert!(!click_at(refresh_center, true).refresh);
         assert!(click_at(new_center, false).open_new);
+    }
+
+    fn modal_test_device(id: i64, name: &str, run_id: Option<i64>) -> rv_engine::DeviceView {
+        rv_engine::DeviceView {
+            id,
+            name: name.to_owned(),
+            device_type: String::from("stb"),
+            status: rv_engine::DeviceState::Running,
+            firmware: Some(String::from("v16.1.4 b1213")),
+            firmware_id: None,
+            last_snapshot_id: None,
+            last_snapshot_name: None,
+            note: None,
+            serial_number: None,
+            run: run_id.map(|id| rv_engine::DeviceRunView {
+                run_id: id,
+                class: rv_engine::RunClassView::Foreign,
+                creator_id: String::from("other-user"),
+                started_at: None,
+                running_at: None,
+                max_runtime_secs: 3_600,
+                snapshot_id: 10,
+                snapshot_name: None,
+                firmware_id: None,
+            }),
+        }
+    }
+
+    fn run_dialog_frames(
+        ctx: &eframe::egui::Context,
+        viewport: eframe::egui::Rect,
+        dialog: &mut super::Dialog,
+        defaults: &rv_engine::SessionOptions,
+        has_dev_password: bool,
+        frames: usize,
+    ) -> (super::DialogDrawOutput, Vec<String>) {
+        use eframe::egui;
+
+        let mut last = None;
+        let mut texts = Vec::new();
+        for _ in 0..frames {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    last = Some(super::draw_dialog_modal(
+                        ui.ctx(),
+                        dialog,
+                        defaults,
+                        has_dev_password,
+                    ));
+                },
+            );
+            texts.clear();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(shape) = &clipped.shape {
+                    texts.push(shape.galley.text().to_owned());
+                }
+            }
+            out.textures_delta.clear();
+        }
+        (last.expect("dialog output must exist"), texts)
+    }
+
+    #[test]
+    fn all_six_modals_meet_width_bounds_and_footer_alignment_in_both_themes() {
+        use std::time::Duration;
+
+        use eframe::egui::{self, Rect, pos2, vec2};
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+        let defaults = rv_engine::SessionOptions::default();
+
+        for pref in [
+            crate::theme::ThemePreference::Dark,
+            crate::theme::ThemePreference::Light,
+        ] {
+            pref.apply(&ctx);
+            for (win_w, win_h) in [(1508.0_f32, 756.0_f32), (640.0, 400.0)] {
+                let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(win_w, win_h));
+                let choices = crate::screens::start_choices(&[], &[], "stb");
+
+                let mut dialogs: Vec<(&str, super::Dialog, bool)> = vec![
+                    (
+                        "NewDevice",
+                        super::Dialog::NewDevice {
+                            name: String::from("qa-box"),
+                            kind: String::from("stb"),
+                            error: Some(String::from("Enter a device name first.")),
+                            busy: false,
+                            needs_focus: false,
+                        },
+                        true,
+                    ),
+                    (
+                        "Start-wait",
+                        super::Dialog::Start {
+                            device: modal_test_device(1, "living-room-qa", None),
+                            choices: None,
+                            form: crate::screens::start_form(Duration::from_secs(3_600)),
+                            error: None,
+                        },
+                        true,
+                    ),
+                    (
+                        "Start-loaded",
+                        super::Dialog::Start {
+                            device: modal_test_device(1, "living-room-qa", None),
+                            choices: Some(choices),
+                            form: crate::screens::start_form(Duration::from_secs(3_600)),
+                            error: None,
+                        },
+                        true,
+                    ),
+                    (
+                        "Approval",
+                        super::Dialog::Approval {
+                            device: modal_test_device(2, "shared-tv", Some(77)),
+                            options: Box::new(rv_engine::SessionOptions::default()),
+                            from_initial_open: false,
+                        },
+                        true,
+                    ),
+                    (
+                        "Sideload-no-pass",
+                        super::Dialog::Sideload {
+                            path: String::new(),
+                            error: None,
+                            needs_focus: false,
+                        },
+                        false,
+                    ),
+                    (
+                        "Snapshot",
+                        super::Dialog::Snapshot {
+                            device_id: 1,
+                            name: String::from("clean-home"),
+                            error: None,
+                            needs_focus: false,
+                        },
+                        true,
+                    ),
+                    (
+                        "StopConfirm",
+                        super::Dialog::StopConfirm { run_id: Some(42) },
+                        true,
+                    ),
+                ];
+
+                for (name, dialog, has_pass) in &mut dialogs {
+                    let (out, texts) =
+                        run_dialog_frames(&ctx, viewport, dialog, &defaults, *has_pass, 3);
+                    assert!(
+                        (380.0..=462.0).contains(&out.modal_rect.width()),
+                        "{name} in {pref:?} at {win_w}x{win_h} width {:?} must be in 380..=460",
+                        out.modal_rect
+                    );
+                    assert!(
+                        out.modal_rect.min.x >= 0.0
+                            && out.modal_rect.max.x <= win_w + 1.0
+                            && out.modal_rect.min.y >= 0.0
+                            && out.modal_rect.max.y <= win_h + 1.0,
+                        "{name} in {pref:?} at {win_w}x{win_h} modal {:?} escaped viewport",
+                        out.modal_rect
+                    );
+
+                    let cancel = out.cancel_rect.expect("each modal must show Cancel");
+                    if let Some(primary) = out.primary_rect {
+                        assert!(
+                            cancel.max.x < primary.min.x,
+                            "{name} Cancel {cancel:?} must sit left of primary CTA {primary:?}"
+                        );
+                    }
+                    if let Some(remove) = out.remove_rect {
+                        assert!(
+                            remove.max.x < cancel.min.x,
+                            "{name} Remove {remove:?} must sit left of Cancel {cancel:?}"
+                        );
+                    }
+
+                    if *name == "NewDevice" {
+                        let name_rect = out
+                            .primary_field_rect
+                            .expect("NewDevice must expose Name field rect");
+                        let type_rect = out
+                            .secondary_field_rect
+                            .expect("NewDevice must expose Type field rect");
+                        assert!(
+                            (name_rect.min.x - type_rect.min.x).abs() <= 1.0
+                                && (name_rect.max.x - type_rect.max.x).abs() <= 1.0,
+                            "NewDevice fields must align: name={name_rect:?}, type={type_rect:?}"
+                        );
+                    }
+                    if *name == "Start-loaded" {
+                        let snap_rect = out
+                            .snapshot_combo_rect
+                            .expect("Start must draw Snapshot combo");
+                        let fw_rect = out
+                            .firmware_combo_rect
+                            .expect("Start must draw Firmware combo");
+                        let runtime_rect = out
+                            .runtime_input_rect
+                            .expect("Start must draw Max runtime field");
+                        assert!(
+                            snap_rect.width() >= 240.0,
+                            "Snapshot combo {snap_rect:?} must span full field width"
+                        );
+                        assert!(
+                            fw_rect.width() >= 240.0,
+                            "Firmware combo {fw_rect:?} must span full field width"
+                        );
+                        assert!(
+                            (snap_rect.min.x - fw_rect.min.x).abs() <= 1.0
+                                && (snap_rect.min.x - runtime_rect.min.x).abs() <= 1.0
+                                && (snap_rect.max.x - fw_rect.max.x).abs() <= 1.0
+                                && (snap_rect.max.x - runtime_rect.max.x).abs() <= 1.0,
+                            "Start controls must align on one column: snap={snap_rect:?}, fw={fw_rect:?}, rt={runtime_rect:?}"
+                        );
+                        assert!(
+                            (snap_rect.height() - crate::theme::CONTROL_HEIGHT).abs() <= 1.0
+                                && (fw_rect.height() - crate::theme::CONTROL_HEIGHT).abs() <= 1.0,
+                            "Start ComboBox rows must match control height: snap={snap_rect:?}, fw={fw_rect:?}"
+                        );
+                        assert!(
+                            texts.iter().any(|t| t == "Last state (live)"),
+                            "Start must show full 'Last state (live)' label without truncation: {texts:?}"
+                        );
+                        assert!(
+                            texts.iter().any(|t| t == "Firmware of the snapshot"),
+                            "Start must show full 'Firmware of the snapshot' label without truncation: {texts:?}"
+                        );
+                    }
+                    if *name == "Sideload-no-pass" {
+                        let path_rect = out
+                            .primary_field_rect
+                            .expect("Sideload must expose Archive path field rect");
+                        let helper_rect = out
+                            .secondary_field_rect
+                            .expect("Sideload must expose helper text rect");
+                        assert!(
+                            (path_rect.min.x - helper_rect.min.x).abs() <= 1.0,
+                            "Sideload helper must align with Archive path: path={path_rect:?}, helper={helper_rect:?}"
+                        );
+                        let joined = texts.join(" ");
+                        assert!(
+                            joined.contains("No developer password is set."),
+                            "Sideload without password must show the amber notice: {joined}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modals_focus_primary_inputs_and_submit_valid_input_on_enter() {
+        use eframe::egui::{self, Event, Key, Modifiers, RawInput, Rect, pos2, vec2};
+
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let defaults = rv_engine::SessionOptions::default();
+        let enter_key = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+
+        // NewDevice: focuses Name, rejects empty Enter, submits valid Enter.
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+        let mut new_dev = super::Dialog::NewDevice {
+            name: String::new(),
+            kind: String::from("tv"),
+            error: None,
+            busy: false,
+            needs_focus: true,
+        };
+        let (open_out, _) = run_dialog_frames(&ctx, viewport, &mut new_dev, &defaults, true, 2);
+        let name_id = open_out.input_id.expect("NewDevice must expose input id");
+        assert!(ctx.memory(|m| m.has_focus(name_id)));
+
+        let mut empty_event = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                empty_event =
+                    super::draw_dialog_modal(ui.ctx(), &mut new_dev, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            empty_event.is_none(),
+            "empty NewDevice Enter must not submit"
+        );
+        assert!(matches!(
+            new_dev,
+            super::Dialog::NewDevice { error: Some(_), .. }
+        ));
+
+        if let super::Dialog::NewDevice { name, .. } = &mut new_dev {
+            *name = String::from("qa-tv");
+        }
+        let _ = run_dialog_frames(&ctx, viewport, &mut new_dev, &defaults, true, 1);
+        assert!(ctx.memory(|m| m.has_focus(name_id)));
+        let mut valid_event = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                valid_event =
+                    super::draw_dialog_modal(ui.ctx(), &mut new_dev, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            valid_event,
+            Some(super::DialogEvent::CreateDevice(ref req))
+                if req.name == "qa-tv" && req.kind == rv_engine::DeviceKind::Tv
+        ));
+
+        // Sideload: focuses path, refuses Enter when password is absent, submits when present.
+        let ctx_sl = egui::Context::default();
+        crate::fonts::install(&ctx_sl);
+        crate::theme::install(&ctx_sl);
+        let mut sideload = super::Dialog::Sideload {
+            path: String::from("/tmp/channel.zip"),
+            error: None,
+            needs_focus: true,
+        };
+        let (sl_open, _) = run_dialog_frames(&ctx_sl, viewport, &mut sideload, &defaults, false, 2);
+        let sl_id = sl_open.input_id.expect("Sideload must expose input id");
+        assert!(ctx_sl.memory(|m| m.has_focus(sl_id)));
+
+        let mut no_pass_event = None;
+        let mut out = ctx_sl.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                no_pass_event =
+                    super::draw_dialog_modal(ui.ctx(), &mut sideload, &defaults, false).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            no_pass_event.is_none(),
+            "Sideload Enter without dev password must not submit"
+        );
+
+        ctx_sl.memory_mut(|m| m.request_focus(sl_id));
+        let mut pass_event = None;
+        let mut out = ctx_sl.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                pass_event =
+                    super::draw_dialog_modal(ui.ctx(), &mut sideload, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            pass_event,
+            Some(super::DialogEvent::SideloadInstall(ref p)) if p == Path::new("/tmp/channel.zip")
+        ));
+
+        // Snapshot: focuses Name and submits valid name on Enter.
+        let ctx_snap = egui::Context::default();
+        crate::fonts::install(&ctx_snap);
+        crate::theme::install(&ctx_snap);
+        let mut snapshot = super::Dialog::Snapshot {
+            device_id: 9,
+            name: String::from("dev-ready"),
+            error: None,
+            needs_focus: true,
+        };
+        let (snap_open, _) =
+            run_dialog_frames(&ctx_snap, viewport, &mut snapshot, &defaults, true, 2);
+        let snap_id = snap_open.input_id.expect("Snapshot must expose input id");
+        assert!(ctx_snap.memory(|m| m.has_focus(snap_id)));
+
+        let mut snap_event = None;
+        let mut out = ctx_snap.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key],
+                ..RawInput::default()
+            },
+            |ui| {
+                snap_event =
+                    super::draw_dialog_modal(ui.ctx(), &mut snapshot, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            snap_event,
+            Some(super::DialogEvent::Snapshot { device_id: 9, ref name }) if name == "dev-ready"
+        ));
+    }
+
+    #[test]
+    fn modals_obey_should_close_with_busy_from_initial_open_and_popup_guards() {
+        use std::time::Duration;
+
+        use eframe::egui::{
+            self, Event, Key, Modifiers, PointerButton, RawInput, Rect, pos2, vec2,
+        };
+
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let defaults = rv_engine::SessionOptions::default();
+        let esc_key = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+
+        // Busy NewDevice must ignore Esc and backdrop clicks.
+        let ctx_busy = egui::Context::default();
+        crate::fonts::install(&ctx_busy);
+        crate::theme::install(&ctx_busy);
+        let mut busy_dialog = super::Dialog::NewDevice {
+            name: String::from("qa-box"),
+            kind: String::from("stb"),
+            error: None,
+            busy: true,
+            needs_focus: false,
+        };
+        let _ = run_dialog_frames(&ctx_busy, viewport, &mut busy_dialog, &defaults, true, 2);
+        let mut busy_esc = None;
+        let mut out = ctx_busy.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![esc_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                busy_esc =
+                    super::draw_dialog_modal(ui.ctx(), &mut busy_dialog, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(busy_esc.is_none(), "Esc must not close a busy modal");
+
+        let backdrop_pt = pos2(16.0, 16.0);
+        let mut busy_backdrop = None;
+        for pressed in [true, false] {
+            let mut out = ctx_busy.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![
+                        Event::PointerMoved(backdrop_pt),
+                        Event::PointerButton {
+                            pos: backdrop_pt,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let r = super::draw_dialog_modal(ui.ctx(), &mut busy_dialog, &defaults, true);
+                    if r.event.is_some() {
+                        busy_backdrop = r.event;
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            busy_backdrop.is_none(),
+            "backdrop click must not close a busy modal"
+        );
+
+        // Idle NewDevice closes on Esc.
+        if let super::Dialog::NewDevice { busy, .. } = &mut busy_dialog {
+            *busy = false;
+        }
+        let mut idle_esc = None;
+        let mut out = ctx_busy.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![esc_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                idle_esc =
+                    super::draw_dialog_modal(ui.ctx(), &mut busy_dialog, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            idle_esc,
+            Some(super::DialogEvent::Close { to_devices: false })
+        ));
+
+        // Approval obeys from_initial_open on Esc and backdrop click.
+        for from_initial in [false, true] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx);
+            crate::theme::install(&ctx);
+            let mut approval = super::Dialog::Approval {
+                device: modal_test_device(2, "shared-tv", Some(77)),
+                options: Box::new(rv_engine::SessionOptions::default()),
+                from_initial_open: from_initial,
+            };
+            let _ = run_dialog_frames(&ctx, viewport, &mut approval, &defaults, true, 2);
+            let mut esc_evt = None;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![esc_key.clone()],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    esc_evt =
+                        super::draw_dialog_modal(ui.ctx(), &mut approval, &defaults, true).event;
+                },
+            );
+            out.textures_delta.clear();
+            assert!(matches!(
+                esc_evt,
+                Some(super::DialogEvent::Close { to_devices }) if to_devices == from_initial
+            ));
+
+            let mut bg_evt = None;
+            for pressed in [true, false] {
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(viewport),
+                        events: vec![
+                            Event::PointerMoved(backdrop_pt),
+                            Event::PointerButton {
+                                pos: backdrop_pt,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        let r = super::draw_dialog_modal(ui.ctx(), &mut approval, &defaults, true);
+                        if r.event.is_some() {
+                            bg_evt = r.event;
+                        }
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            assert!(matches!(
+                bg_evt,
+                Some(super::DialogEvent::Close { to_devices }) if to_devices == from_initial
+            ));
+        }
+
+        // Start dialog: Esc closes an open ComboBox popup first, then closes the modal.
+        let ctx_start = egui::Context::default();
+        crate::fonts::install(&ctx_start);
+        crate::theme::install(&ctx_start);
+        let choices = crate::screens::start_choices(&[], &[], "stb");
+        let mut start_dlg = super::Dialog::Start {
+            device: modal_test_device(1, "qa-box", None),
+            choices: Some(choices),
+            form: crate::screens::start_form(Duration::from_secs(3_600)),
+            error: None,
+        };
+        let (init_start, _) =
+            run_dialog_frames(&ctx_start, viewport, &mut start_dlg, &defaults, true, 2);
+        let combo_pos = init_start
+            .snapshot_combo_rect
+            .expect("Snapshot combo must draw")
+            .center();
+        for pressed in [true, false] {
+            let mut out = ctx_start.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![
+                        Event::PointerMoved(combo_pos),
+                        Event::PointerButton {
+                            pos: combo_pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let _ = super::draw_dialog_modal(ui.ctx(), &mut start_dlg, &defaults, true);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            egui::Popup::is_any_open(&ctx_start),
+            "click on Snapshot combo must open its popup"
+        );
+
+        let mut esc_popup_evt = None;
+        let mut out = ctx_start.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![esc_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                esc_popup_evt =
+                    super::draw_dialog_modal(ui.ctx(), &mut start_dlg, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            esc_popup_evt.is_none(),
+            "first Esc with open combo popup must not close Start dialog"
+        );
+
+        let mut esc_modal_evt = None;
+        let mut out = ctx_start.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![esc_key],
+                ..RawInput::default()
+            },
+            |ui| {
+                esc_modal_evt =
+                    super::draw_dialog_modal(ui.ctx(), &mut start_dlg, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            esc_modal_evt,
+            Some(super::DialogEvent::Close { to_devices: false })
+        ));
+    }
+
+    #[test]
+    fn modal_close_with_enter_or_escape_does_not_leak_to_viewer_input() {
+        use eframe::egui::{self, Event, Key, Modifiers, RawInput, Rect, pos2, vec2};
+
+        use crate::keymap::{InputCommand, InputTranslator, KeyMap};
+
+        assert!(super::viewer_input_allowed(false, false));
+        assert!(!super::viewer_input_allowed(true, true));
+        assert!(!super::viewer_input_allowed(true, false));
+        assert!(!super::viewer_input_allowed(false, true));
+
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let defaults = rv_engine::SessionOptions::default();
+
+        // Enter submits and closes Snapshot with no Select leak on the same frame or on release.
+        let ctx_enter = egui::Context::default();
+        crate::fonts::install(&ctx_enter);
+        crate::theme::install(&ctx_enter);
+        let mut translator = InputTranslator::new(KeyMap::default());
+        let mut dialog = Some(super::Dialog::Snapshot {
+            device_id: 5,
+            name: String::from("state-a"),
+            error: None,
+            needs_focus: true,
+        });
+        for _ in 0..2 {
+            let mut out = ctx_enter.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                |ui| {
+                    if let Some(d) = dialog.as_mut() {
+                        let _ = super::draw_dialog_modal(ui.ctx(), d, &defaults, true);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        let mut sent: Vec<InputCommand> = Vec::new();
+        let mut out = ctx_enter.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            |ui| {
+                let dialog_was_open = dialog.is_some();
+                if let Some(d) = dialog.as_mut() {
+                    let res = super::draw_dialog_modal(ui.ctx(), d, &defaults, true);
+                    if matches!(res.event, Some(super::DialogEvent::Snapshot { .. })) {
+                        dialog = None;
+                    }
+                }
+                if super::viewer_input_allowed(dialog_was_open, dialog.is_some()) {
+                    let events = ui.ctx().input(|i| i.events.clone());
+                    sent.extend(
+                        translator.translate(&events, !ui.ctx().egui_wants_keyboard_input()),
+                    );
+                } else {
+                    sent.extend(translator.translate(&[], false));
+                }
+            },
+        );
+        out.textures_delta.clear();
+        assert!(dialog.is_none(), "Enter must submit and close Snapshot");
+        assert!(
+            sent.is_empty(),
+            "Enter on Snapshot close must not leak: {sent:?}"
+        );
+
+        // Release of Enter on the next frame must also emit nothing.
+        let mut out = ctx_enter.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            |ui| {
+                let events = ui.ctx().input(|i| i.events.clone());
+                sent.extend(translator.translate(&events, !ui.ctx().egui_wants_keyboard_input()));
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            sent.is_empty(),
+            "Enter release after close must not leak: {sent:?}"
+        );
+
+        // Esc closes StopConfirm with no Back leak, while a key held before open releases cleanly.
+        let ctx_esc = egui::Context::default();
+        crate::fonts::install(&ctx_esc);
+        crate::theme::install(&ctx_esc);
+        let mut translator_esc = InputTranslator::new(KeyMap::default());
+        let held = translator_esc.translate(
+            &[Event::Key {
+                key: Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            true,
+        );
+        assert_eq!(held.len(), 1);
+
+        let mut stop_dialog = Some(super::Dialog::StopConfirm { run_id: Some(12) });
+        let mut open_cmds = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx_esc.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let dialog_was_open = stop_dialog.is_some();
+                    if let Some(d) = stop_dialog.as_mut() {
+                        let _ = super::draw_dialog_modal(ui.ctx(), d, &defaults, true);
+                    }
+                    if !super::viewer_input_allowed(dialog_was_open, stop_dialog.is_some()) {
+                        open_cmds.extend(translator_esc.translate(&[], false));
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert_eq!(open_cmds, vec![InputCommand::ReleaseAll]);
+
+        let mut esc_cmds = Vec::new();
+        let mut out = ctx_esc.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            |ui| {
+                let dialog_was_open = stop_dialog.is_some();
+                if let Some(d) = stop_dialog.as_mut() {
+                    let res = super::draw_dialog_modal(ui.ctx(), d, &defaults, true);
+                    if matches!(res.event, Some(super::DialogEvent::Close { .. })) {
+                        stop_dialog = None;
+                    }
+                }
+                if super::viewer_input_allowed(dialog_was_open, stop_dialog.is_some()) {
+                    let events = ui.ctx().input(|i| i.events.clone());
+                    esc_cmds.extend(
+                        translator_esc.translate(&events, !ui.ctx().egui_wants_keyboard_input()),
+                    );
+                } else {
+                    esc_cmds.extend(translator_esc.translate(&[], false));
+                }
+            },
+        );
+        out.textures_delta.clear();
+        assert!(stop_dialog.is_none(), "Esc must close StopConfirm");
+        assert!(
+            esc_cmds.is_empty(),
+            "Esc on StopConfirm close must not leak: {esc_cmds:?}"
+        );
+    }
+
+    #[test]
+    fn modal_edge_cases_cover_focused_escape_long_labels_and_all_actions() {
+        use std::time::Duration;
+
+        use eframe::egui::{
+            self, Event, Key, Modifiers, PointerButton, RawInput, Rect, pos2, vec2,
+        };
+
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0));
+        let defaults = rv_engine::SessionOptions::default();
+        let esc_key = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let enter_key = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+
+        // Esc closes Snapshot on the first press even while its Name input has focus.
+        let ctx_esc_focus = egui::Context::default();
+        crate::fonts::install(&ctx_esc_focus);
+        crate::theme::install(&ctx_esc_focus);
+        let mut snap_focus = super::Dialog::Snapshot {
+            device_id: 3,
+            name: String::from("draft"),
+            error: None,
+            needs_focus: true,
+        };
+        let (init_snap, _) = run_dialog_frames(
+            &ctx_esc_focus,
+            viewport,
+            &mut snap_focus,
+            &defaults,
+            true,
+            2,
+        );
+        let snap_id = init_snap.input_id.expect("Snapshot must expose input id");
+        assert!(ctx_esc_focus.memory(|m| m.has_focus(snap_id)));
+        let mut esc_from_focus = None;
+        let mut out = ctx_esc_focus.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![esc_key],
+                ..RawInput::default()
+            },
+            |ui| {
+                esc_from_focus =
+                    super::draw_dialog_modal(ui.ctx(), &mut snap_focus, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            esc_from_focus,
+            Some(super::DialogEvent::Close { to_devices: false })
+        ));
+
+        // Start dialog: long names stay bounded at 640x400, bad runtime fails, valid runtime submits.
+        let ctx_start = egui::Context::default();
+        crate::fonts::install(&ctx_start);
+        crate::theme::install(&ctx_start);
+        let long_snapshots = vec![rv_engine::SnapshotView {
+            id: 77,
+            name: Some(String::from(
+                "very-long-release-candidate-snapshot-2026-12-18-build-99999",
+            )),
+            base: false,
+            live: false,
+            ready: Some(true),
+            created_at: String::from("2026-12-18T00:00:00Z"),
+            note: None,
+            parent_id: None,
+            firmware: None,
+            firmware_id: Some(String::from("fw-long")),
+        }];
+        let long_firmware = vec![rv_engine::FirmwareView {
+            id: String::from("fw-long"),
+            name: Some(String::from(
+                "v16.1.4-20261218-very-long-firmware-channel-build-99999",
+            )),
+            device_type: String::from("stb"),
+        }];
+        let mut start_dlg = super::Dialog::Start {
+            device: modal_test_device(
+                4,
+                "very-long-production-living-room-qa-device-name-01",
+                None,
+            ),
+            choices: Some(crate::screens::start_choices(
+                &long_snapshots,
+                &long_firmware,
+                "stb",
+            )),
+            form: crate::screens::StartForm {
+                snapshot: 1,
+                firmware: 1,
+                max_runtime: String::from("abc"),
+            },
+            error: None,
+        };
+        let (long_out, _) =
+            run_dialog_frames(&ctx_start, viewport, &mut start_dlg, &defaults, true, 3);
+        assert!(
+            (380.0..=462.0).contains(&long_out.modal_rect.width()),
+            "Start with long labels {:?} must stay within 380..=460",
+            long_out.modal_rect
+        );
+        assert!(long_out.modal_rect.max.x <= 641.0 && long_out.modal_rect.max.y <= 401.0);
+
+        let rt_id = long_out.input_id.expect("Start must expose runtime id");
+        ctx_start.memory_mut(|m| m.request_focus(rt_id));
+        let mut bad_rt_evt = None;
+        let mut out = ctx_start.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                bad_rt_evt =
+                    super::draw_dialog_modal(ui.ctx(), &mut start_dlg, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(bad_rt_evt.is_none());
+        assert!(matches!(
+            start_dlg,
+            super::Dialog::Start { error: Some(_), .. }
+        ));
+
+        if let super::Dialog::Start { form, .. } = &mut start_dlg {
+            form.max_runtime = String::from("30m");
+        }
+        let _ = run_dialog_frames(&ctx_start, viewport, &mut start_dlg, &defaults, true, 1);
+        ctx_start.memory_mut(|m| m.request_focus(rt_id));
+        let mut good_rt_evt = None;
+        let mut out = ctx_start.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key],
+                ..RawInput::default()
+            },
+            |ui| {
+                good_rt_evt =
+                    super::draw_dialog_modal(ui.ctx(), &mut start_dlg, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(matches!(
+            good_rt_evt,
+            Some(super::DialogEvent::Open(ref opts))
+                if opts.start.max_runtime == Some(Duration::from_secs(1_800))
+        ));
+
+        // Start load error state shows the error banner and Cancel.
+        let mut start_err = super::Dialog::Start {
+            device: modal_test_device(4, "qa-box", None),
+            choices: None,
+            form: crate::screens::start_form(Duration::from_secs(3_600)),
+            error: Some(String::from("Snapshot list failed.")),
+        };
+        let (err_out, err_texts) =
+            run_dialog_frames(&ctx_start, viewport, &mut start_err, &defaults, true, 2);
+        assert!(err_out.primary_rect.is_none());
+        assert!(err_out.cancel_rect.is_some());
+        assert!(err_texts.join(" ").contains("Snapshot list failed."));
+
+        // Sideload Remove works with a password and stops without a password.
+        let click_modal = |ctx: &egui::Context,
+                           dialog: &mut super::Dialog,
+                           has_pass: bool,
+                           pos: egui::Pos2|
+         -> Option<super::DialogEvent> {
+            let mut result = None;
+            for pressed in [true, false] {
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(viewport),
+                        events: vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        let r = super::draw_dialog_modal(ui.ctx(), dialog, &defaults, has_pass);
+                        if r.event.is_some() {
+                            result = r.event;
+                        }
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            result
+        };
+
+        let ctx_sl = egui::Context::default();
+        crate::fonts::install(&ctx_sl);
+        crate::theme::install(&ctx_sl);
+        let mut sl_dlg = super::Dialog::Sideload {
+            path: String::new(),
+            error: None,
+            needs_focus: false,
+        };
+        let (sl_out, _) = run_dialog_frames(&ctx_sl, viewport, &mut sl_dlg, &defaults, false, 2);
+        let remove_pos = sl_out.remove_rect.expect("Remove must draw").center();
+        let install_pos = sl_out.primary_rect.expect("Install must draw").center();
+        assert!(click_modal(&ctx_sl, &mut sl_dlg, false, remove_pos).is_none());
+        assert!(click_modal(&ctx_sl, &mut sl_dlg, false, install_pos).is_none());
+
+        let (sl_out_pw, _) = run_dialog_frames(&ctx_sl, viewport, &mut sl_dlg, &defaults, true, 2);
+        let remove_pos_pw = sl_out_pw.remove_rect.expect("Remove must draw").center();
+        assert!(matches!(
+            click_modal(&ctx_sl, &mut sl_dlg, true, remove_pos_pw),
+            Some(super::DialogEvent::SideloadRemove)
+        ));
+
+        // Approval Attach sets allow_foreign = true; StopConfirm Stop emits StopSession.
+        let ctx_act = egui::Context::default();
+        crate::fonts::install(&ctx_act);
+        crate::theme::install(&ctx_act);
+        let mut approval = super::Dialog::Approval {
+            device: modal_test_device(2, "shared-tv", Some(77)),
+            options: Box::new(rv_engine::SessionOptions::default()),
+            from_initial_open: true,
+        };
+        let (app_out, _) = run_dialog_frames(&ctx_act, viewport, &mut approval, &defaults, true, 2);
+        let attach_pos = app_out.primary_rect.expect("Attach must draw").center();
+        assert!(matches!(
+            click_modal(&ctx_act, &mut approval, true, attach_pos),
+            Some(super::DialogEvent::Open(ref opts)) if opts.allow_foreign
+        ));
+
+        let mut stop_dlg = super::Dialog::StopConfirm { run_id: None };
+        let (stop_out, stop_texts) =
+            run_dialog_frames(&ctx_act, viewport, &mut stop_dlg, &defaults, true, 2);
+        assert!(
+            stop_texts
+                .join(" ")
+                .contains("Stop the device? The run ends, and the cost stops.")
+        );
+        let stop_pos = stop_out.primary_rect.expect("Stop must draw").center();
+        assert!(matches!(
+            click_modal(&ctx_act, &mut stop_dlg, true, stop_pos),
+            Some(super::DialogEvent::StopSession)
+        ));
+    }
+
+    #[test]
+    fn modal_form_focus_survives_reopen_and_ignores_stale_enter_after_tab() {
+        use eframe::egui::{
+            self, Event, Key, Modifiers, PointerButton, RawInput, Rect, pos2, vec2,
+        };
+
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let defaults = rv_engine::SessionOptions::default();
+        let enter_key = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let tab_key = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let esc_key = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+
+        // Tab moves focus from Name to stb; Enter must not submit CreateDevice.
+        let ctx_tab = egui::Context::default();
+        crate::fonts::install(&ctx_tab);
+        crate::theme::install(&ctx_tab);
+        let mut new_dev = super::Dialog::NewDevice {
+            name: String::from("qa-box"),
+            kind: String::from("stb"),
+            error: None,
+            busy: false,
+            needs_focus: true,
+        };
+        let (nd_open, _) = run_dialog_frames(&ctx_tab, viewport, &mut new_dev, &defaults, true, 2);
+        let nd_input_id = nd_open.input_id.expect("NewDevice must expose input id");
+        assert!(ctx_tab.memory(|m| m.has_focus(nd_input_id)));
+
+        let mut out = ctx_tab.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![tab_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                let _ = super::draw_dialog_modal(ui.ctx(), &mut new_dev, &defaults, true);
+            },
+        );
+        out.textures_delta.clear();
+        assert!(!ctx_tab.memory(|m| m.has_focus(nd_input_id)));
+
+        let mut enter_on_stb = None;
+        let mut out = ctx_tab.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                enter_on_stb =
+                    super::draw_dialog_modal(ui.ctx(), &mut new_dev, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            enter_on_stb.is_none(),
+            "Enter on stb one frame after Tab from Name must not create a device"
+        );
+
+        // Snapshot moves focus from Name to Cancel; Enter closes the modal instead of a save.
+        let ctx_cancel = egui::Context::default();
+        crate::fonts::install(&ctx_cancel);
+        crate::theme::install(&ctx_cancel);
+        let mut snap_cancel = super::Dialog::Snapshot {
+            device_id: 9,
+            name: String::from("do-not-save"),
+            error: None,
+            needs_focus: true,
+        };
+        let (sc_open, _) =
+            run_dialog_frames(&ctx_cancel, viewport, &mut snap_cancel, &defaults, true, 2);
+        let sc_input_id = sc_open.input_id.expect("Snapshot must expose input id");
+        assert!(ctx_cancel.memory(|m| m.has_focus(sc_input_id)));
+        // Two Tabs move focus from Name -> Save -> Cancel.
+        for _ in 0..2 {
+            let mut out = ctx_cancel.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![tab_key.clone()],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let _ = super::draw_dialog_modal(ui.ctx(), &mut snap_cancel, &defaults, true);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let mut cancel_enter_evt = None;
+        let mut out = ctx_cancel.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key.clone()],
+                ..RawInput::default()
+            },
+            |ui| {
+                cancel_enter_evt =
+                    super::draw_dialog_modal(ui.ctx(), &mut snap_cancel, &defaults, true).event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            matches!(
+                cancel_enter_evt,
+                Some(super::DialogEvent::Close { to_devices: false })
+            ),
+            "Enter on Cancel after Tab from Name must close Snapshot, got {:?}",
+            cancel_enter_evt.is_some()
+        );
+
+        // Busy state on NewDevice must keep Cancel at the same horizontal position.
+        let idle_cancel = nd_open.cancel_rect.expect("NewDevice must draw Cancel");
+        if let super::Dialog::NewDevice { busy, .. } = &mut new_dev {
+            *busy = true;
+        }
+        let (nd_busy, _) = run_dialog_frames(&ctx_tab, viewport, &mut new_dev, &defaults, true, 2);
+        let busy_cancel = nd_busy
+            .cancel_rect
+            .expect("Busy NewDevice must draw Cancel");
+        assert!(
+            (idle_cancel.min.x - busy_cancel.min.x).abs() <= 1.0,
+            "NewDevice busy spinner must not shift Cancel: idle={idle_cancel:?}, busy={busy_cancel:?}"
+        );
+
+        // Snapshot keeps focus on Name when it reopens from keyboard Enter or a mouse click.
+        let ctx_reopen = egui::Context::default();
+        crate::fonts::install(&ctx_reopen);
+        crate::theme::install(&ctx_reopen);
+        let mut snap1 = super::Dialog::Snapshot {
+            device_id: 7,
+            name: String::new(),
+            error: None,
+            needs_focus: true,
+        };
+        let _ = run_dialog_frames(&ctx_reopen, viewport, &mut snap1, &defaults, true, 2);
+        let mut out = ctx_reopen.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![esc_key],
+                ..RawInput::default()
+            },
+            |ui| {
+                let _ = super::draw_dialog_modal(ui.ctx(), &mut snap1, &defaults, true);
+            },
+        );
+        out.textures_delta.clear();
+        let mut out = ctx_reopen.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                ..RawInput::default()
+            },
+            |_| {},
+        );
+        out.textures_delta.clear();
+
+        let mut snap2 = super::Dialog::Snapshot {
+            device_id: 7,
+            name: String::new(),
+            error: None,
+            needs_focus: true,
+        };
+        let mut snap2_id = None;
+        let mut snap2_evt = None;
+        let mut out = ctx_reopen.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![enter_key],
+                ..RawInput::default()
+            },
+            |ui| {
+                let res = super::draw_dialog_modal(ui.ctx(), &mut snap2, &defaults, true);
+                snap2_id = res.input_id;
+                snap2_evt = res.event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(snap2_evt.is_none());
+        assert!(matches!(snap2, super::Dialog::Snapshot { error: None, .. }));
+        let _ = run_dialog_frames(&ctx_reopen, viewport, &mut snap2, &defaults, true, 1);
+        assert!(
+            ctx_reopen.memory(|m| m.has_focus(snap2_id.expect("input id"))),
+            "reopen of Snapshot via Enter must keep focus on Name"
+        );
+
+        let mut out = ctx_reopen.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                ..RawInput::default()
+            },
+            |_| {},
+        );
+        out.textures_delta.clear();
+        let trigger_pos = pos2(1200.0, 30.0);
+        let mut out = ctx_reopen.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![
+                    Event::PointerMoved(trigger_pos),
+                    Event::PointerButton {
+                        pos: trigger_pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            },
+            |_| {},
+        );
+        out.textures_delta.clear();
+        let mut snap3 = super::Dialog::Snapshot {
+            device_id: 7,
+            name: String::new(),
+            error: None,
+            needs_focus: true,
+        };
+        let mut snap3_id = None;
+        let mut snap3_evt = None;
+        let mut out = ctx_reopen.run_ui(
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![
+                    Event::PointerMoved(trigger_pos),
+                    Event::PointerButton {
+                        pos: trigger_pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..RawInput::default()
+            },
+            |ui| {
+                let res = super::draw_dialog_modal(ui.ctx(), &mut snap3, &defaults, true);
+                snap3_id = res.input_id;
+                snap3_evt = res.event;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(snap3_evt.is_none(), "mouse open must not close modal");
+        let _ = run_dialog_frames(&ctx_reopen, viewport, &mut snap3, &defaults, true, 1);
+        assert!(
+            ctx_reopen.memory(|m| m.has_focus(snap3_id.expect("input id"))),
+            "reopen of Snapshot via mouse click must keep focus on Name"
+        );
+    }
+
+    #[test]
+    fn modals_scroll_long_errors_inside_minimum_viewport_and_keep_footer_visible() {
+        use std::time::Duration;
+
+        use eframe::egui::{self, Event, Modifiers, PointerButton, RawInput, Rect, pos2, vec2};
+
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0));
+        let defaults = rv_engine::SessionOptions::default();
+        let long_error = "The server refused the request. Check the archive path, confirm the developer password, verify the network route, check the device limit on your account, inspect the log output, and try again when the cloud device returns to a ready state. ".repeat(3);
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::install(&ctx);
+
+        // Sideload with amber warning and a long error keeps its footer inside 640x400.
+        let mut sideload = super::Dialog::Sideload {
+            path: String::from("/Users/example/workspace/very-long-channel-archive-2026-12-18.zip"),
+            error: Some(long_error.clone()),
+            needs_focus: false,
+        };
+        let (sl_out, _) = run_dialog_frames(&ctx, viewport, &mut sideload, &defaults, false, 3);
+        assert!(
+            sl_out.modal_rect.min.y >= 0.0 && sl_out.modal_rect.max.y <= 400.5,
+            "Sideload with long error escaped 640x400: {:?}",
+            sl_out.modal_rect
+        );
+        let sl_cancel = sl_out.cancel_rect.expect("Sideload must show Cancel");
+        assert!(
+            sl_cancel.min.y >= 0.0 && sl_cancel.max.y <= 400.0,
+            "Sideload Cancel must stay visible inside 640x400: {sl_cancel:?}"
+        );
+
+        // Start with long title, 12 items, and long error keeps footer and popup usable at 640x400.
+        let snaps: Vec<_> = (1..=12)
+            .map(|i| rv_engine::SnapshotView {
+                id: i,
+                name: Some(format!("snapshot-release-candidate-{i:02}")),
+                base: false,
+                live: false,
+                ready: Some(true),
+                created_at: String::from("2026-12-18T00:00:00Z"),
+                note: None,
+                parent_id: None,
+                firmware: None,
+                firmware_id: None,
+            })
+            .collect();
+        let fws: Vec<_> = (1..=12)
+            .map(|i| rv_engine::FirmwareView {
+                id: format!("fw-{i}"),
+                name: Some(format!("v16.{i}.0-build-20261218")),
+                device_type: String::from("stb"),
+            })
+            .collect();
+        let mut start = super::Dialog::Start {
+            device: modal_test_device(
+                1,
+                "very-long-production-living-room-qa-device-name-01",
+                None,
+            ),
+            choices: Some(crate::screens::start_choices(&snaps, &fws, "stb")),
+            form: crate::screens::start_form(Duration::from_secs(3_600)),
+            error: Some(long_error),
+        };
+        let (st_out, _) = run_dialog_frames(&ctx, viewport, &mut start, &defaults, true, 3);
+        assert!(
+            st_out.modal_rect.min.y >= 0.0 && st_out.modal_rect.max.y <= 400.5,
+            "Start with long error escaped 640x400: {:?}",
+            st_out.modal_rect
+        );
+        let st_cancel = st_out.cancel_rect.expect("Start must show Cancel");
+        let st_start = st_out.primary_rect.expect("Start must show Start");
+        assert!(
+            st_cancel.max.y <= 400.0 && st_start.max.y <= 400.0,
+            "Start footer buttons must stay inside 640x400: cancel={st_cancel:?}, start={st_start:?}"
+        );
+
+        // Open the Firmware ComboBox inside the scrollable modal body at 640x400.
+        let fw_pos = st_out
+            .firmware_combo_rect
+            .expect("Start must draw Firmware combo")
+            .center();
+        for pressed in [true, false] {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![
+                        Event::PointerMoved(fw_pos),
+                        Event::PointerButton {
+                            pos: fw_pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let _ = super::draw_dialog_modal(ui.ctx(), &mut start, &defaults, true);
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "Firmware ComboBox must open inside scrollable modal body at 640x400"
+        );
+    }
+
+    #[test]
+    fn rv_app_modal_lifecycle_isolates_viewer_input_and_drops() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        use eframe::egui::{
+            self, Event, Key, Modifiers, PointerButton, RawInput, Rect, pos2, vec2,
+        };
+        use rv_engine::{
+            AccountOptions, CancellationToken, Endpoints, MemoryStore, ProtectList, RunClassView,
+            Secret, SessionOptions, SessionState, SessionView, VideoState,
+        };
+
+        #[derive(Debug)]
+        struct TestDrop(PathBuf);
+
+        impl egui::DroppedFile for TestDrop {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                Ok(Vec::new())
+            }
+        }
+
+        use crate::screens::Screen;
+        use crate::{GuiInputs, WindowOptions};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime must build");
+        let ctx = egui::Context::default();
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let now = Instant::now();
+
+        let inputs = GuiInputs {
+            runtime: rt.handle().clone(),
+            account_options: AccountOptions {
+                endpoints: Endpoints::default(),
+                profile: String::from("test"),
+                protect: ProtectList::default(),
+                default_max_runtime: Duration::from_secs(3_600),
+                journal_path: PathBuf::from("journal.json"),
+                request_timeout: Duration::from_secs(5),
+                poll_interval: Duration::from_secs(1),
+                start_run_wait: Duration::from_secs(5),
+                record_dir: None,
+            },
+            token: Some(Secret::new("sample-token")),
+            token_store: Box::new(MemoryStore::default()),
+            open: None,
+            defaults: SessionOptions::default(),
+            dev_password: Some(Secret::new("sample-dev-pass")),
+            still_dir: PathBuf::from("."),
+            on_session: None,
+            cancel: CancellationToken::new(),
+        };
+        let outcome = Arc::new(Mutex::new(super::OutcomeSlot::default()));
+        let mut app = super::RvApp::build(&ctx, inputs, WindowOptions::default(), outcome);
+        app.devices_loaded = true;
+        app.devices = vec![modal_test_device(1, "qa-box", None)];
+
+        let run_app = |app: &mut super::RvApp, raw: RawInput, view: Option<&SessionView>| {
+            let mut out = ctx.run_ui(raw, |ui| {
+                let ui_ctx = ui.ctx().clone();
+                app.draw_ui_and_handle_input(ui, &ui_ctx, view, now);
+            });
+            out.textures_delta.clear();
+        };
+
+        // Devices screen: click New device twice across an Esc close and confirm focus both times.
+        let mut new_btn_pos = pos2(0.0, 0.0);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let p =
+                        super::draw_devices_screen_panel(ui, &app.devices, true, false, None, None);
+                    new_btn_pos = p.new_device_rect.center();
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let name_input_id = egui::Id::unique(super::NEW_DEVICE_INPUT_ID);
+        for open_num in 1..=2 {
+            for pressed in [true, false] {
+                run_app(
+                    &mut app,
+                    RawInput {
+                        screen_rect: Some(viewport),
+                        events: vec![
+                            Event::PointerMoved(new_btn_pos),
+                            Event::PointerButton {
+                                pos: new_btn_pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    None,
+                );
+            }
+            assert!(
+                matches!(app.dialog, Some(super::Dialog::NewDevice { .. })),
+                "click {open_num} on New device must open NewDevice modal"
+            );
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                None,
+            );
+            assert!(
+                ctx.memory(|m| m.has_focus(name_input_id)),
+                "open {open_num} of NewDevice via mouse click must focus Name"
+            );
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![Event::Key {
+                        key: Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    ..RawInput::default()
+                },
+                None,
+            );
+            assert!(app.dialog.is_none(), "Esc must close idle NewDevice");
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                None,
+            );
+        }
+
+        // Busy NewDevice ignores Esc; DeviceCreated error clears busy and restores focus.
+        app.dialog = Some(super::Dialog::NewDevice {
+            name: String::from("duplicate-box"),
+            kind: String::from("stb"),
+            error: None,
+            busy: true,
+            needs_focus: false,
+        });
+        for _ in 0..2 {
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                None,
+            );
+        }
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            None,
+        );
+        assert!(
+            matches!(
+                app.dialog,
+                Some(super::Dialog::NewDevice { busy: true, .. })
+            ),
+            "Esc must not close busy NewDevice in RvApp"
+        );
+        let _ = app
+            .controller
+            .sender()
+            .send(crate::controller::UiMsg::DeviceCreated(Err(
+                rv_engine::Error::new(
+                    rv_engine::ErrorKind::Failed,
+                    "A device with this name already exists.",
+                ),
+            )));
+        app.drain_messages(now);
+        for _ in 0..2 {
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                None,
+            );
+        }
+        assert!(matches!(
+            app.dialog,
+            Some(super::Dialog::NewDevice {
+                busy: false,
+                error: Some(_),
+                ..
+            })
+        ));
+        assert!(
+            ctx.memory(|m| m.has_focus(name_input_id)),
+            "DeviceCreated error must restore focus to Name"
+        );
+        app.dialog = None;
+
+        // Approval with from_initial_open: Esc closes modal and switches from Viewer to Devices.
+        app.screen = Screen::Viewer;
+        app.dialog = Some(super::Dialog::Approval {
+            device: modal_test_device(2, "shared-tv", Some(77)),
+            options: Box::new(SessionOptions::default()),
+            from_initial_open: true,
+        });
+        for _ in 0..2 {
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                None,
+            );
+        }
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            None,
+        );
+        assert!(app.dialog.is_none());
+        assert_eq!(app.screen, Screen::Devices);
+
+        // Viewer screen: modal releases held keys, blocks drops, and prevents Enter/Esc leaks.
+        let view = SessionView {
+            device_id: 5,
+            device_name: String::from("qa-box"),
+            run_id: Some(12),
+            class: Some(RunClassView::Owned),
+            attached: false,
+            keep_running: false,
+            state: SessionState::Ready,
+            video: VideoState::Live {
+                transport: String::from("udp"),
+            },
+            max_runtime_secs: Some(3_600),
+            runtime_secs: Some(60),
+            remaining_secs: Some(3_540),
+            cost_usd: Some(0.02),
+            idle_stop_secs: None,
+            idle_secs: 0,
+            held_keys: Vec::new(),
+            first_actions: Vec::new(),
+            notices: Vec::new(),
+        };
+        app.screen = Screen::Viewer;
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::ArrowRight,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            Some(&view),
+        );
+        assert_eq!(app.translator.held().len(), 1);
+
+        // Open StopConfirm: held ArrowRight releases and a file drop behind the modal stops.
+        app.dialog = Some(super::Dialog::StopConfirm { run_id: Some(12) });
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                dropped_files: vec![Arc::new(TestDrop(PathBuf::from("/tmp/not-a-zip.txt")))],
+                ..RawInput::default()
+            },
+            Some(&view),
+        );
+        assert!(
+            app.translator.held().is_empty(),
+            "opening a modal must release held viewer keys"
+        );
+        assert!(
+            app.message.is_none(),
+            "file drop behind an open modal must not run viewer drop logic"
+        );
+
+        // Close StopConfirm with Esc: zero Back key enters translator.held().
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            Some(&view),
+        );
+        assert!(app.dialog.is_none());
+        assert!(
+            app.translator.held().is_empty(),
+            "Esc closing StopConfirm must not leak Back to viewer input"
+        );
+
+        // Open Snapshot, submit on Enter, and confirm zero Select leak on close or release.
+        app.dialog = Some(super::Dialog::Snapshot {
+            device_id: 5,
+            name: String::from("clean-state"),
+            error: None,
+            needs_focus: true,
+        });
+        for _ in 0..2 {
+            run_app(
+                &mut app,
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..RawInput::default()
+                },
+                Some(&view),
+            );
+        }
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            Some(&view),
+        );
+        assert!(app.dialog.is_none(), "Enter must submit and close Snapshot");
+        assert!(
+            app.translator.held().is_empty(),
+            "Enter closing Snapshot must not leak Select to viewer input"
+        );
+        run_app(
+            &mut app,
+            RawInput {
+                screen_rect: Some(viewport),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            },
+            Some(&view),
+        );
+        assert!(app.translator.held().is_empty());
     }
 }

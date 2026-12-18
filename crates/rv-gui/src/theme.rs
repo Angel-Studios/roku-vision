@@ -1817,6 +1817,166 @@ pub fn secret_input(
     }
 }
 
+/// Draw a recessed, bordered single-line text input field.
+pub fn text_input(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) -> Response {
+    let p = palette_for(ui.ctx());
+    let total_w = sanitize_dim(width).max(80.0);
+    let total_h = CONTROL_HEIGHT;
+    let pad_x = SPACE_3;
+    let edit_w = (total_w - pad_x * 2.0).max(40.0);
+    let enabled = ui.is_enabled();
+
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let inner = ui.allocate_ui_with_layout(
+        vec2(total_w, total_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(pad_x);
+            let input = ui
+                .allocate_ui_with_layout(
+                    vec2(edit_w, total_h - SPACE_1),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(value)
+                                .id(id)
+                                .frame(Frame::NONE)
+                                .hint_text(egui::RichText::new(hint).color(p.text_muted))
+                                .desired_width(edit_w)
+                                .min_size(vec2(edit_w, total_h - SPACE_1))
+                                .align(egui::Align2::LEFT_CENTER),
+                        )
+                    },
+                )
+                .inner;
+            ui.add_space(pad_x);
+            input
+        },
+    );
+
+    let frame_rect = inner.response.rect;
+    let input = inner.inner;
+    let pointer_in_box = enabled && ui.rect_contains_pointer(frame_rect);
+    if pointer_in_box {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        if !input.has_focus() && ui.input(|i| i.pointer.primary_clicked()) {
+            ui.memory_mut(|m| m.request_focus(input.id));
+        }
+    }
+    if ui.is_rect_visible(frame_rect) {
+        let focused = enabled && input.has_focus();
+        let hovered = enabled && (pointer_in_box || input.hovered());
+        let stroke = if focused {
+            Stroke::new(FOCUS_STROKE_WIDTH, p.accent_text)
+        } else {
+            let border = animate_color(
+                ui.ctx(),
+                id.with("text_input_border"),
+                hovered,
+                p.hairline_solid,
+                p.border_hover,
+            );
+            Stroke::new(1.0, border)
+        };
+        ui.painter().set(
+            bg_idx,
+            egui::Shape::Rect(egui::epaint::RectShape::new(
+                frame_rect,
+                CornerRadius::same(RADIUS_CONTROL),
+                p.input_bg,
+                stroke,
+                StrokeKind::Inside,
+            )),
+        );
+    }
+
+    input
+}
+
+/// Draw a radio option button for short segmented choices (`stb`, `tv`).
+pub fn segmented_option(ui: &mut Ui, label: &str, selected: bool, min_size: Vec2) -> Response {
+    let p = palette_for(ui.ctx());
+    let font_id = TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id, Color32::PLACEHOLDER);
+    let desired = vec2(
+        (galley.size().x + BUTTON_PAD_X * 2.0).max(sanitize_dim(min_size.x)),
+        (galley.size().y + BUTTON_PAD_Y * 2.0).max(sanitize_dim(min_size.y)),
+    );
+
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let enabled = ui.is_enabled();
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let sel_t = ui
+            .ctx()
+            .animate_bool_responsive(response.id.with("seg_sel"), selected);
+        let off_fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("seg_off_fill"),
+            hovered,
+            pressed,
+            p.key_fill,
+            p.key_hover,
+            p.key_press,
+        );
+        let on_hover = p.accent_fill.lerp_to_gamma(p.accent_press_fill, 0.5);
+        let on_fill = animate_hover_press(
+            ui.ctx(),
+            response.id.with("seg_on_fill"),
+            hovered,
+            pressed,
+            p.accent_fill,
+            on_hover,
+            p.accent_press_fill,
+        );
+        let fill = off_fill.lerp_to_gamma(on_fill, sel_t);
+
+        let off_border = animate_hover_press(
+            ui.ctx(),
+            response.id.with("seg_off_border"),
+            hovered,
+            pressed,
+            p.hairline_solid,
+            p.border_hover,
+            p.accent_border,
+        );
+        let border_color = off_border.lerp_to_gamma(p.accent_border, sel_t);
+        let stroke = if response.has_focus() && enabled {
+            Stroke::new(FOCUS_STROKE_WIDTH, p.accent_text)
+        } else {
+            Stroke::new(1.0, border_color)
+        };
+        let fg = p.text_primary.lerp_to_gamma(p.accent_text, sel_t);
+
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+        let text_pos = pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        )
+        .round_to_pixels(painter.pixels_per_point());
+        painter.galley(text_pos, galley, fg);
+    }
+
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, label));
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::egui::{self, Color32, RawInput, Shadow, Stroke, Theme, ViewportCommand};
@@ -3018,6 +3178,101 @@ mod tests {
             assert!(
                 ctx.memory(|m| m.has_focus(field_id)),
                 "click in left margin of secret_input in {pref:?} must focus the TextEdit"
+            );
+        }
+    }
+
+    #[test]
+    fn modal_text_input_and_segmented_option_work_in_both_themes() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        install(&ctx);
+
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            pref.apply(&ctx);
+            let input_id = Id::unique(format!("modal-text-{pref:?}"));
+            let mut value = String::from("qa-box");
+            let mut kind = String::from("stb");
+            let mut left_pad = pos2(0.0, 0.0);
+            let mut tv_center = pos2(0.0, 0.0);
+
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let resp = text_input(ui, input_id, &mut value, "Device name", 260.0);
+                    assert_eq!(resp.rect.height(), CONTROL_HEIGHT - SPACE_1);
+                    left_pad = pos2(resp.rect.min.x - SPACE_3 + 3.0, resp.rect.center().y);
+                    ui.horizontal(|ui| {
+                        let stb = segmented_option(ui, "stb", kind == "stb", vec2(120.0, 32.0));
+                        let tv = segmented_option(ui, "tv", kind == "tv", vec2(120.0, 32.0));
+                        assert_eq!(stb.rect.size(), vec2(120.0, 32.0));
+                        assert_eq!(tv.rect.size(), vec2(120.0, 32.0));
+                        tv_center = tv.rect.center();
+                    });
+                });
+            });
+            out.textures_delta.clear();
+
+            for pressed in [true, false] {
+                let mut click_out = ctx.run_ui(
+                    RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(tv_center),
+                            egui::Event::PointerButton {
+                                pos: tv_center,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = text_input(ui, input_id, &mut value, "Device name", 260.0);
+                            ui.horizontal(|ui| {
+                                if segmented_option(ui, "stb", kind == "stb", vec2(120.0, 32.0))
+                                    .clicked()
+                                {
+                                    kind = String::from("stb");
+                                }
+                                if segmented_option(ui, "tv", kind == "tv", vec2(120.0, 32.0))
+                                    .clicked()
+                                {
+                                    kind = String::from("tv");
+                                }
+                            });
+                        });
+                    },
+                );
+                click_out.textures_delta.clear();
+            }
+            assert_eq!(kind, "tv", "click on tv option must select tv in {pref:?}");
+
+            for pressed in [true, false] {
+                let mut focus_out = ctx.run_ui(
+                    RawInput {
+                        events: vec![
+                            egui::Event::PointerMoved(left_pad),
+                            egui::Event::PointerButton {
+                                pos: left_pad,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..RawInput::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let _ = text_input(ui, input_id, &mut value, "Device name", 260.0);
+                        });
+                    },
+                );
+                focus_out.textures_delta.clear();
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(input_id)),
+                "click inside text_input margin must focus the field in {pref:?}"
             );
         }
     }
