@@ -8,7 +8,11 @@ use crate::client::ApiClient;
 use crate::instance::{InstanceDir, InstanceFile};
 
 /// The health check timeout used during host discovery.
-pub const HEALTH_LIMIT: Duration = Duration::from_secs(2);
+///
+/// On Windows, a connect to a closed port on the local computer reports the refusal only
+/// after about 2 s. The limit must be longer, or a stale instance file looks like a busy
+/// host and stays on disk.
+pub const HEALTH_LIMIT: Duration = Duration::from_secs(5);
 
 /// A verified live session host and its typed client.
 #[derive(Debug)]
