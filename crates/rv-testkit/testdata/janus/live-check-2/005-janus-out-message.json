@@ -1,0 +1,16 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "body": {
+      "id": 1003,
+      "pin": "made-up-secret",
+      "request": "watch"
+    },
+    "handle_id": 1002,
+    "janus": "message",
+    "session_id": 1001,
+    "transaction": "made-up-transaction-3"
+  },
+  "direction": "out"
+}

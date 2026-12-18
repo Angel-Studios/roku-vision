@@ -1,0 +1,54 @@
+{
+  "api": "core",
+  "body": {
+    "account_name": null,
+    "created_at": "2026-03-18T19:36:41.835086Z",
+    "device_type": "stb",
+    "firmware_version_display_name": "v16.1.4 b1213 P",
+    "firmware_version_id": "00000000-0000-4000-8000-000000000003",
+    "id": 1002,
+    "last_snapshot_id": 1003,
+    "last_snapshot_name": "made-up-last_snapshot_name-1",
+    "name": "made-up-name-2",
+    "note": null,
+    "properties": null,
+    "running_device": {
+      "created_at": "2026-03-20T23:22:50.179381Z",
+      "creator_id": "00000000-0000-4000-8000-000000000001",
+      "firmware_version_id": "00000000-0000-4000-8000-000000000003",
+      "id": 1021,
+      "instance_api_url": "https://device.rce.roku.com/instance/00000000-0000-4000-8000-000000000006",
+      "instance_uuid": "00000000-0000-4000-8000-000000000006",
+      "janus_ice_servers": [
+        {
+          "credential": "made-up-secret",
+          "urls": [
+            "turn:ice.rce.roku.com:3478",
+            "turns:ice.rce.roku.com:443?transport=tcp"
+          ],
+          "username": "made-up-secret"
+        }
+      ],
+      "janus_id": 1022,
+      "janus_pin": "made-up-secret",
+      "janus_token": "made-up-secret",
+      "janus_websocket_url": "wss://device.rce.roku.com/instance/00000000-0000-4000-8000-000000000006/janus",
+      "max_runtime": 1200,
+      "running_at": "2026-03-20T23:23:08Z",
+      "snapshot_id": 1003,
+      "snapshot_name": "made-up-last_snapshot_name-1",
+      "started_at": "2026-03-20T23:22:51.041795Z"
+    },
+    "serial_number": "made-up-serial_number-1",
+    "snapshots": [
+      1004,
+      1005,
+      1003
+    ],
+    "status": "running"
+  },
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/api/v1/devices/{device_id}",
+  "status": 200
+}

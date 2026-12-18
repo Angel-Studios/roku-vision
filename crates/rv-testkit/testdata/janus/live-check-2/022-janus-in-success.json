@@ -1,0 +1,9 @@
+{
+  "api": "janus",
+  "body": {
+    "janus": "success",
+    "session_id": 1001,
+    "transaction": "made-up-transaction-9"
+  },
+  "direction": "in"
+}

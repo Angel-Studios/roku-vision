@@ -1,0 +1,15 @@
+[package]
+name = "roku-vision-window"
+description = "The window launcher of Roku Vision for Windows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "roku-vision-window"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+{
+  "api": "core",
+  "body": {
+    "plan_status": "trial",
+    "trial": {
+      "mins_limit": 600,
+      "mins_used": 0
+    }
+  },
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/api/v1/usage/trial-status",
+  "status": 200
+}

@@ -1,0 +1,11 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "janus": "attach",
+    "plugin": "janus.plugin.streaming",
+    "session_id": 1001,
+    "transaction": "made-up-transaction-2"
+  },
+  "direction": "out"
+}

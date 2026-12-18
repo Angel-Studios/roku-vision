@@ -1,0 +1,10 @@
+{
+  "api": "instance",
+  "body": {
+    "ready": false
+  },
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/instance/{instance_uuid}/api/v0/input/ready",
+  "status": 200
+}

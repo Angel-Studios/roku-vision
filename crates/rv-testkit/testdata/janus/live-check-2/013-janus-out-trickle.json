@@ -1,0 +1,14 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "candidate": {
+      "completed": true
+    },
+    "handle_id": 1002,
+    "janus": "trickle",
+    "session_id": 1001,
+    "transaction": "made-up-transaction-6"
+  },
+  "direction": "out"
+}

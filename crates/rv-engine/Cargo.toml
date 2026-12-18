@@ -1,0 +1,36 @@
+[package]
+name = "rv-engine"
+description = "The session engine: the account operations, the session rules, and the key queue."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+audio = ["rv-decode/opus"]
+
+[dependencies]
+etcetera = "=0.11.0"
+keyring = "=4.2.0"
+rce-client = { path = "../rce-client" }
+rce-media = { path = "../rce-media" }
+roxmltree = "=0.21.3"
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
+rv-decode = { path = "../rv-decode" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+time = { version = "=0.3.55", default-features = false, features = ["std", "formatting", "parsing"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt", "sync", "time"] }
+tokio-util = "=0.7.20"
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+url = "=2.5.9"
+
+[dev-dependencies]
+base64 = "=0.23.1"
+rv-testkit = { path = "../rv-testkit" }
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

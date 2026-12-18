@@ -1,0 +1,14 @@
+# Design records
+
+This folder holds one Architecture Decision Record (ADR) for each main design decision.
+Each file uses the name form `NNNN-short-title.md`.
+
+Each record has one of three status values: `Proposed`, `Accepted`, or `Replaced by NNNN`.
+When a decision changes, add a new record that replaces the earlier record. Do not edit
+the decision of an accepted record.
+
+## Records
+
+- [0001: The base design](0001-base-design.md) (`Accepted`)
+- [0002: The font licenses of the window](0002-window-font-licenses.md) (`Accepted`)
+- [0003: The package script and the window launcher crate](0003-package-script-and-launcher.md) (`Accepted`)

@@ -1,0 +1,8 @@
+{
+  "api": "instance",
+  "body": "upstream connect error or disconnect/reset before headers. retried and the latest reset reason: remote connection failure",
+  "content_type": "text/plain",
+  "method": "GET",
+  "route": "/instance/{instance_uuid}/api/v0/utils/readyz",
+  "status": 503
+}

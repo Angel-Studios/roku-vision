@@ -1,0 +1,18 @@
+{
+  "api": "janus",
+  "body": {
+    "janus": "event",
+    "plugindata": {
+      "data": {
+        "result": {
+          "status": "started"
+        },
+        "streaming": "event"
+      },
+      "plugin": "janus.plugin.streaming"
+    },
+    "sender": 1002,
+    "session_id": 1001
+  },
+  "direction": "in"
+}

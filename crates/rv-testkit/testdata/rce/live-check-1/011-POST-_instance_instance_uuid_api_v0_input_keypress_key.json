@@ -1,0 +1,13 @@
+{
+  "api": "instance",
+  "body": {
+    "response": "key-press",
+    "response_id": "00000000-0000-4000-8000-000000000007",
+    "status_code": 200,
+    "status_message": "OK"
+  },
+  "content_type": "application/json",
+  "method": "POST",
+  "route": "/instance/{instance_uuid}/api/v0/input/keypress/{key}",
+  "status": 200
+}

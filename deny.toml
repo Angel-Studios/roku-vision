@@ -1,0 +1,73 @@
+# Build the dependency graph with all crate features on.
+[graph]
+all-features = true
+# Check only the targets that the program builds for. A dependency that only a
+# different target (for example `wasm32`) uses is not in the program.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+
+# Deny security advisories, unmaintained crates, and yanked versions.
+[advisories]
+yanked = "deny"
+# The Linux key store of `keyring` 4 uses `zbus` 5. These three crates moved into
+# `zbus` 6, so the advisories mark them as unmaintained. They are not security
+# advisories. Linux is a development system only. Remove these entries when
+# `zbus-secret-service-keyring-store` uses `zbus` 6.
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained, in zbus 5 of the Linux key store" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained, in zbus 5 of the Linux key store" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained, in zbus 5 of the Linux key store" },
+    # `ttf-parser` is unmaintained, not a security advisory. Only the Wayland window
+    # decorations of `winit` (`sctk-adwaita`) use it, on Linux. Remove this entry when
+    # `sctk-adwaita` uses a different font parser.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser: unmaintained, in the Wayland window decorations of winit" },
+]
+
+# Permit only licenses that agree with MIT OR Apache-2.0.
+[licenses]
+# Each entry is a permissive license that agrees with MIT OR Apache-2.0.
+# A copyleft license (GPL, LGPL, AGPL, MPL, EPL) needs an owner decision and an ADR first.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MIT-0",
+    "0BSD",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+
+# Check the license of each workspace crate.
+[licenses.private]
+ignore = false
+
+# The default fonts of `egui` use OFL-1.1 and Ubuntu-font-1.0 (ADR 0002,
+# docs/adr/0002-window-font-licenses.md).
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+# Warn on duplicate crate versions and deny wildcard version constraints.
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# Permit dependencies only from crates.io.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

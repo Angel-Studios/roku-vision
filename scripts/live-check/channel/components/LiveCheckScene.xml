@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- License: MIT OR Apache-2.0 -->
+<component name="LiveCheckScene" extends="Scene">
+    <children>
+        <Label
+            id="statusLabel"
+            text="Roku Vision live check"
+            translation="[120, 120]"
+            width="1680"
+            height="120" />
+    </children>
+</component>

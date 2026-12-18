@@ -1,0 +1,8 @@
+{
+  "api": "instance",
+  "body": "",
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/instance/{instance_uuid}/api/v0/utils/readyz",
+  "status": 200
+}

@@ -1,0 +1,239 @@
+{
+  "api": "core-api",
+  "paths": {
+    "/api/v1/-/livez": [
+      "GET"
+    ],
+    "/api/v1/-/readyz": [
+      "GET"
+    ],
+    "/api/v1/devices": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/devices/{device_id}": [
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/devices/{device_id}/runs": [
+      "GET"
+    ],
+    "/api/v1/devices/{device_id}/snapshots": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/devices/{device_id}/snapshots/{snapshot_id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/devices/{device_id}/start": [
+      "POST"
+    ],
+    "/api/v1/devices/{device_id}/stop": [
+      "POST"
+    ],
+    "/api/v1/devices/{device_id}/ws": [
+      "GET"
+    ],
+    "/api/v1/firmwareVersions": [
+      "GET"
+    ],
+    "/api/v1/usage/owner": [
+      "GET"
+    ],
+    "/api/v1/usage/trial-status": [
+      "GET"
+    ],
+    "/api/v1/usage/user": [
+      "GET"
+    ],
+    "/api/v1/user/me": [
+      "GET"
+    ]
+  },
+  "schemas": {
+    "ApiError": [
+      "detail"
+    ],
+    "ApiErrorDetail": [
+      "code",
+      "message"
+    ],
+    "CreatableDeviceType": [],
+    "DeviceCreate": [
+      "account_name",
+      "device_type",
+      "name",
+      "note",
+      "properties"
+    ],
+    "DeviceHistoryOut": [
+      "created_at",
+      "creator_id",
+      "creator_username",
+      "ended_at",
+      "firmware_version_display_name",
+      "firmware_version_id",
+      "instance_id",
+      "max_runtime",
+      "running_at",
+      "runtime",
+      "snapshot_id",
+      "snapshot_name",
+      "started_at",
+      "status"
+    ],
+    "DeviceInstanceInfo": [
+      "created_at",
+      "creator_id",
+      "firmware_version_id",
+      "id",
+      "instance_api_url",
+      "instance_uuid",
+      "janus_ice_servers",
+      "janus_id",
+      "janus_pin",
+      "janus_token",
+      "janus_websocket_url",
+      "max_runtime",
+      "running_at",
+      "snapshot_id",
+      "snapshot_name",
+      "started_at"
+    ],
+    "DeviceInstanceStatus": [],
+    "DeviceOut": [
+      "account_name",
+      "created_at",
+      "device_type",
+      "firmware_version_display_name",
+      "firmware_version_id",
+      "id",
+      "last_snapshot_id",
+      "last_snapshot_name",
+      "name",
+      "note",
+      "properties",
+      "running_device",
+      "serial_number",
+      "snapshots",
+      "status"
+    ],
+    "DeviceStart": [
+      "firmware_version_id",
+      "max_runtime",
+      "snapshot_id"
+    ],
+    "DeviceStateMessage": [
+      "device",
+      "state_version"
+    ],
+    "DeviceStatus": [],
+    "DeviceType": [],
+    "DeviceUpdate": [
+      "account_name",
+      "name",
+      "note",
+      "properties"
+    ],
+    "FirmwareVersionOut": [
+      "device_type",
+      "display_name",
+      "firmware_version_id"
+    ],
+    "HTTPValidationError": [
+      "detail"
+    ],
+    "IceServer": [
+      "credential",
+      "urls",
+      "username"
+    ],
+    "OrgUsageQueryOut": [
+      "buckets",
+      "end",
+      "interval",
+      "org_email",
+      "start",
+      "user_buckets"
+    ],
+    "OrgUsageUserBucket": [
+      "start",
+      "stop",
+      "user_email",
+      "value"
+    ],
+    "SnapshotCreate": [
+      "name",
+      "note",
+      "parent_id",
+      "properties"
+    ],
+    "SnapshotOut": [
+      "base",
+      "children",
+      "created_at",
+      "firmware_version_display_name",
+      "firmware_version_id",
+      "id",
+      "live",
+      "name",
+      "note",
+      "parent_id",
+      "properties",
+      "ready",
+      "started_at"
+    ],
+    "SnapshotUpdate": [
+      "name",
+      "note",
+      "properties"
+    ],
+    "TrialMinutesOut": [
+      "mins_limit",
+      "mins_used"
+    ],
+    "TrialStatusOut": [
+      "plan_status",
+      "trial"
+    ],
+    "UsageQueryBucket": [
+      "start",
+      "stop",
+      "value"
+    ],
+    "UsageQueryOut": [
+      "buckets",
+      "end",
+      "interval",
+      "start",
+      "user_email"
+    ],
+    "UserOrganisationOut": [
+      "current_devices",
+      "id",
+      "idp_id",
+      "max_devices",
+      "max_project_runtime",
+      "max_snapshots",
+      "name"
+    ],
+    "UserOut": [
+      "email",
+      "full_name",
+      "id",
+      "organisation",
+      "username"
+    ],
+    "ValidationError": [
+      "ctx",
+      "input",
+      "loc",
+      "msg",
+      "type"
+    ]
+  },
+  "sha256": "89fba0ffb9b7edaf0416d30f771fd9209a599d0e8c791998bb0cafac37af43a3",
+  "version": "6.0.0"
+}

@@ -1,0 +1,9 @@
+{
+  "api": "janus",
+  "body": {
+    "janus": "webrtcup",
+    "sender": 1002,
+    "session_id": 1001
+  },
+  "direction": "in"
+}

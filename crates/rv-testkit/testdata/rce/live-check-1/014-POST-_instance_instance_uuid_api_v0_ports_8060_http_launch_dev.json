@@ -1,0 +1,8 @@
+{
+  "api": "instance",
+  "body": "",
+  "content_type": null,
+  "method": "POST",
+  "route": "/instance/{instance_uuid}/api/v0/ports/8060/http/launch/dev",
+  "status": 200
+}

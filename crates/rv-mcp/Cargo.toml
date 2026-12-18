@@ -1,0 +1,27 @@
+[package]
+name = "rv-mcp"
+description = "The MCP tools."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "=0.23.1"
+rmcp = { version = "=3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
+rv-api = { path = "../rv-api" }
+rv-engine = { path = "../rv-engine" }
+schemars = { version = "=1.2.3", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.2", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+
+[dev-dependencies]
+rmcp = { version = "=3.16.0", default-features = false, features = ["client", "macros", "server", "transport-child-process"] }
+rv-testkit = { path = "../rv-testkit" }
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.2", features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

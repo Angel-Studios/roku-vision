@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Original art for Roku Vision. License: MIT OR Apache-2.0. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E4F82"/>
+      <stop offset="100%" stop-color="#12355B"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="225" ry="225" fill="url(#bg)"/>
+  <rect x="160" y="256" width="704" height="396" rx="44" ry="44" fill="#FFFFFF"/>
+  <rect x="448" y="640" width="128" height="80" fill="#FFFFFF"/>
+  <rect x="352" y="712" width="320" height="64" rx="32" ry="32" fill="#FFFFFF"/>
+  <polygon points="440,350 440,558 620,454" fill="#1FA397"/>
+</svg>

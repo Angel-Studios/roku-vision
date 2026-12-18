@@ -1,0 +1,8 @@
+{
+  "api": "instance",
+  "body": "ECP command not allowed in Limited mode.",
+  "content_type": "text/plain; charset=\"utf-8\"",
+  "method": "GET",
+  "route": "/instance/{instance_uuid}/api/v0/ports/8060/http/query/apps",
+  "status": 403
+}

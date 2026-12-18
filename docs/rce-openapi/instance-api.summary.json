@@ -1,0 +1,69 @@
+{
+  "api": "instance-api",
+  "paths": {
+    "/api/v0/device-logs/firmware": [
+      "GET"
+    ],
+    "/api/v0/input/keydown/{key}": [
+      "POST"
+    ],
+    "/api/v0/input/keypress/{key}": [
+      "POST"
+    ],
+    "/api/v0/input/keyup/{key}": [
+      "POST"
+    ],
+    "/api/v0/input/ready": [
+      "GET"
+    ],
+    "/api/v0/ports/{port_number}": [
+      "GET"
+    ],
+    "/api/v0/ports/{port_number}/http/{path}": [
+      "DELETE",
+      "GET",
+      "PATCH",
+      "POST",
+      "PUT"
+    ],
+    "/api/v0/utils/livez": [
+      "GET"
+    ],
+    "/api/v0/utils/readyz": [
+      "GET"
+    ],
+    "/api/v0/xi/developer-settings-combo": [
+      "POST"
+    ],
+    "/janus": [
+      "GET"
+    ]
+  },
+  "schemas": {
+    "ErrorMessage": [],
+    "ErrorResponse": [
+      "detail"
+    ],
+    "HTTPValidationError": [
+      "detail"
+    ],
+    "InputReadyOut": [
+      "ready"
+    ],
+    "KeyCommandResponse": [
+      "response",
+      "response_id",
+      "status_code",
+      "status_message"
+    ],
+    "ValidationError": [
+      "ctx",
+      "input",
+      "loc",
+      "msg",
+      "type"
+    ]
+  },
+  "sha256": "b5eef150afb4b78366b9b41c4da6efb4f2d0d20f4e71f47da274013f886d309c",
+  "version": "1.3.1"
+}

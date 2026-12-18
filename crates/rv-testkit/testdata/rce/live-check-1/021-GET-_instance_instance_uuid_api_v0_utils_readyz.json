@@ -1,0 +1,10 @@
+{
+  "api": "instance",
+  "body": {
+    "detail": "Instance not found. Check that the instance is running and the URL is correct."
+  },
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/instance/{instance_uuid}/api/v0/utils/readyz",
+  "status": 404
+}

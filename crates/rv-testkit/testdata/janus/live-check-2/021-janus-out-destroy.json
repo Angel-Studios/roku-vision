@@ -1,0 +1,10 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "janus": "destroy",
+    "session_id": 1001,
+    "transaction": "made-up-transaction-9"
+  },
+  "direction": "out"
+}

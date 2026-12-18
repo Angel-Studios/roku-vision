@@ -1,0 +1,9 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "janus": "create",
+    "transaction": "made-up-transaction-1"
+  },
+  "direction": "out"
+}

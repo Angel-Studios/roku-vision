@@ -1,0 +1,25 @@
+{
+  "api": "core",
+  "body": {
+    "email": "user1@example.com",
+    "full_name": "made-up-full_name-1",
+    "id": "00000000-0000-4000-8000-000000000001",
+    "organisation": {
+      "current_devices": {
+        "stb": 3,
+        "tv": 2
+      },
+      "id": 1001,
+      "idp_id": "00000000-0000-4000-8000-000000000002",
+      "max_devices": 25,
+      "max_project_runtime": 172800,
+      "max_snapshots": 25,
+      "name": "made-up-name-1"
+    },
+    "username": "made-up-username-1"
+  },
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/api/v1/user/me",
+  "status": 200
+}

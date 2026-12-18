@@ -1,0 +1,30 @@
+# Compare the live RCE OpenAPI files with the stored summaries each week (risk R3 of docs/architecture.md).
+# A failed run means that Roku changed a public API file or that a download failed.
+# The log of the run tells which.
+name: RCE OpenAPI compare
+
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare RCE OpenAPI files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the live OpenAPI files with the stored summaries
+        run: scripts/rce-openapi-check.sh

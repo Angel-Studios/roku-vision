@@ -1,0 +1,16 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "candidate": {
+      "candidate": "candidate:3 1 udp 50331391 192.0.2.3 35304 typ relay raddr 192.0.2.2 rport 0",
+      "sdpMLineIndex": 0,
+      "sdpMid": "a"
+    },
+    "handle_id": 1002,
+    "janus": "trickle",
+    "session_id": 1001,
+    "transaction": "made-up-transaction-5"
+  },
+  "direction": "out"
+}

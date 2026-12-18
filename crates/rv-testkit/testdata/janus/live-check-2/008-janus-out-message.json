@@ -1,0 +1,18 @@
+{
+  "api": "janus",
+  "body": {
+    "apisecret": "made-up-secret",
+    "body": {
+      "request": "start"
+    },
+    "handle_id": 1002,
+    "janus": "message",
+    "jsep": {
+      "sdp": "v=0\r\no=made-up 1009 1010 IN IP4 192.0.2.2\r\ns=-\r\nt=0 0\r\na=group:BUNDLE a v\r\na=extmap-allow-mixed\r\na=msid-semantic: WMS janus\r\nm=audio 9 UDP/TLS/RTP/SAVPF 97\r\nc=IN IP4 192.0.2.2\r\na=candidate:2 1 udp 37748479 192.0.2.3 35304 typ relay raddr 192.0.2.2 rport 0 ufrag mufrag2\r\na=ice-ufrag:mufrag2\r\na=ice-pwd:madeuppassword2000000000\r\na=ice-options:trickle\r\na=fingerprint:sha-256 00:01:02:03:04:05:06:07:08:09:0a:0b:0c:0d:0e:0f:10:11:12:13:14:15:16:17:18:19:1a:1b:1c:1d:1e:1f\r\na=setup:passive\r\na=mid:a\r\na=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\na=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\na=recvonly\r\na=msid:janus janusa\r\na=rtcp-mux\r\na=rtpmap:97 opus/48000/2\r\na=fmtp:97 minptime=10;useinbandfec=1\r\nm=video 9 UDP/TLS/RTP/SAVPF 126 127\r\nc=IN IP4 192.0.2.2\r\na=ice-ufrag:mufrag2\r\na=ice-pwd:madeuppassword2000000000\r\na=ice-options:trickle\r\na=fingerprint:sha-256 00:01:02:03:04:05:06:07:08:09:0a:0b:0c:0d:0e:0f:10:11:12:13:14:15:16:17:18:19:1a:1b:1c:1d:1e:1f\r\na=setup:passive\r\na=mid:v\r\na=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\na=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\na=recvonly\r\na=msid:janus janusv\r\na=rtcp-mux\r\na=rtpmap:126 H264/90000\r\na=rtcp-fb:126 goog-remb\r\na=rtcp-fb:126 ccm fir\r\na=rtcp-fb:126 nack\r\na=rtcp-fb:126 nack pli\r\na=fmtp:126 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028\r\na=rtpmap:127 rtx/90000\r\na=fmtp:127 apt=126\r\n",
+      "type": "answer"
+    },
+    "session_id": 1001,
+    "transaction": "made-up-transaction-4"
+  },
+  "direction": "out"
+}

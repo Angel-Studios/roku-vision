@@ -1,0 +1,25 @@
+[package]
+name = "rv-gui"
+description = "The window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = "=0.18.2"
+eframe = "=0.38.1"
+rv-engine = { path = "../rv-engine", features = ["audio"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt", "sync"] }
+
+[dev-dependencies]
+rv-testkit = { path = "../rv-testkit" }
+serde_json = "=1.0.157"
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "time"] }
+url = "=2.5.9"
+
+[lints]
+workspace = true

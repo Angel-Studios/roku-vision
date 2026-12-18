@@ -1,0 +1,8 @@
+{
+  "api": "instance",
+  "body": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<active-app>\n\t<app id=\"dev\" type=\"appl\" version=\"0.1.1\" ui-location=\"dev\">Roku Vision Live Check</app>\n</active-app>\n",
+  "content_type": "text/xml; charset=\"utf-8\"",
+  "method": "GET",
+  "route": "/instance/{instance_uuid}/api/v0/ports/8060/http/query/active-app",
+  "status": 200
+}

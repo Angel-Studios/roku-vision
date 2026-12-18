@@ -1,0 +1,56 @@
+{
+  "api": "core",
+  "body": [
+    {
+      "base": true,
+      "children": [],
+      "created_at": "2026-03-18T19:36:41.840613Z",
+      "firmware_version_display_name": null,
+      "firmware_version_id": null,
+      "id": 1004,
+      "live": false,
+      "name": "made-up-last_snapshot_name-4",
+      "note": "made-up-note-1",
+      "parent_id": null,
+      "properties": {},
+      "ready": true,
+      "started_at": null
+    },
+    {
+      "base": false,
+      "children": [
+        1003
+      ],
+      "created_at": "2026-03-18T19:36:41.876822Z",
+      "firmware_version_display_name": "v16.1.4 b1213 P",
+      "firmware_version_id": "00000000-0000-4000-8000-000000000003",
+      "id": 1005,
+      "live": true,
+      "name": "made-up-name-7",
+      "note": "made-up-note-2",
+      "parent_id": null,
+      "properties": {},
+      "ready": true,
+      "started_at": "2026-03-20T22:59:58.785835Z"
+    },
+    {
+      "base": false,
+      "children": [],
+      "created_at": "2026-03-18T19:44:38.032490Z",
+      "firmware_version_display_name": "v16.1.4 b1213 P",
+      "firmware_version_id": "00000000-0000-4000-8000-000000000003",
+      "id": 1003,
+      "live": false,
+      "name": "made-up-last_snapshot_name-1",
+      "note": "",
+      "parent_id": 1005,
+      "properties": null,
+      "ready": true,
+      "started_at": "2026-03-20T22:59:58.785835Z"
+    }
+  ],
+  "content_type": "application/json",
+  "method": "GET",
+  "route": "/api/v1/devices/{device_id}/snapshots",
+  "status": 200
+}

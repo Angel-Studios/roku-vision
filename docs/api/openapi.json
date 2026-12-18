@@ -1,0 +1,3812 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Roku Vision local API",
+    "version": "1",
+    "description": "The local loopback HTTP API of a Roku Vision session host."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "variables": {
+        "port": {
+          "default": "7101",
+          "description": "The bound loopback port of the host."
+        }
+      }
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Read the health status of the host.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The host is alive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Host or Origin check refused the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "summary": "Read the OpenAPI document of this API.",
+        "responses": {
+          "200": {
+            "description": "The OpenAPI 3.1.0 document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/account": {
+      "get": {
+        "operationId": "getAccount",
+        "summary": "Read the authenticated user, organisation, and trial status.",
+        "responses": {
+          "200": {
+            "description": "The account profile.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "summary": "Read billable usage for the user or organisation.",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UsageScopeField",
+              "default": "user"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 366,
+              "default": 30
+            }
+          },
+          {
+            "name": "interval",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UsageIntervalField",
+              "default": "day"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The usage report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/firmware": {
+      "get": {
+        "operationId": "listFirmware",
+        "summary": "List available firmware versions.",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DeviceTypeField"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The firmware list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FirmwareView"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices": {
+      "get": {
+        "operationId": "listDevices",
+        "summary": "List virtual devices in the account.",
+        "responses": {
+          "200": {
+            "description": "The device list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDevice",
+        "summary": "Create a new virtual device.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDeviceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The created device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}": {
+      "get": {
+        "operationId": "getDevice",
+        "summary": "Read one virtual device by ID or name.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The device view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchDevice",
+        "summary": "Rename a device, update its note, or clear its note.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}/start": {
+      "post": {
+        "operationId": "startDevice",
+        "summary": "Start a virtual device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The start outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}/stop": {
+      "post": {
+        "operationId": "stopDevice",
+        "summary": "Stop a virtual device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stop outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}/runs": {
+      "get": {
+        "operationId": "listDeviceRuns",
+        "summary": "List run history for a device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run history.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RunView"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}/snapshots": {
+      "get": {
+        "operationId": "listDeviceSnapshots",
+        "summary": "List snapshots for a device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The snapshot list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SnapshotView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDeviceSnapshot",
+        "summary": "Create a named snapshot for a device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSnapshotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The created snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}/snapshots/{snapshot}": {
+      "patch": {
+        "operationId": "renameDeviceSnapshot",
+        "summary": "Rename a snapshot of a device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "description": "The snapshot ID or name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The renamed snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDeviceSnapshot",
+        "summary": "Delete a snapshot of a device.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The device ID or device name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "snapshot",
+            "in": "path",
+            "required": true,
+            "description": "The snapshot ID or name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deleted snapshot summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedSnapshot"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/session": {
+      "get": {
+        "operationId": "getSession",
+        "summary": "Read the current session status snapshot.",
+        "responses": {
+          "200": {
+            "description": "The session status snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/session/close": {
+      "post": {
+        "operationId": "closeSession",
+        "summary": "Close the session with the requested stop policy.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The final close outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/keys": {
+      "post": {
+        "operationId": "sendSessionKeys",
+        "summary": "Send remote key press, down, up, or release actions.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeysRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The key operation outcomes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeysResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/text": {
+      "post": {
+        "operationId": "sendSessionText",
+        "summary": "Send literal text input through the session input queue.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TextRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The text input outcome. The response holds no text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TextOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/screenshot": {
+      "get": {
+        "operationId": "getSessionScreenshot",
+        "summary": "Render the newest decoded video frame as PNG or JPEG.",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StillFormat",
+              "default": "png"
+            }
+          },
+          {
+            "name": "quality",
+            "in": "query",
+            "required": false,
+            "description": "JPEG quality from 1 to 100. Valid only when format is jpeg.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 90
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "required": false,
+            "description": "Optional target width in pixels (at least 16).",
+            "schema": {
+              "type": "integer",
+              "minimum": 16
+            }
+          },
+          {
+            "name": "area",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AreaField",
+              "default": "active"
+            }
+          },
+          {
+            "name": "form",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StillForm",
+              "default": "image"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The encoded still image bytes or the JSON envelope.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StillJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/wait": {
+      "post": {
+        "operationId": "waitSession",
+        "summary": "Wait for a session state, session end, live video, or a stable picture.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The wait condition succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/v1/session/apps": {
+      "get": {
+        "operationId": "listSessionApps",
+        "summary": "Read the installed app list from the device.",
+        "responses": {
+          "200": {
+            "description": "The installed apps.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AppView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/active-app": {
+      "get": {
+        "operationId": "getSessionActiveApp",
+        "summary": "Read the active app and optional screensaver.",
+        "responses": {
+          "200": {
+            "description": "The active app view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveAppView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/launch": {
+      "post": {
+        "operationId": "launchSessionApp",
+        "summary": "Launch an app by ID with optional parameters.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaunchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The launch outcome.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/ecp/{*path}": {
+      "get": {
+        "operationId": "sessionEcpGet",
+        "summary": "Send a raw ECP GET request to the device.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The raw ECP path after /v1/session/ecp/.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ECP response view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EcpView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "sessionEcpPost",
+        "summary": "Send a raw ECP POST request to the device.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "description": "The raw ECP path after /v1/session/ecp/.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ECP response view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EcpView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/sideload": {
+      "post": {
+        "operationId": "sideloadInstall",
+        "summary": "Install a developer channel ZIP archive.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideloadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The installer result view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SideloadView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "sideloadDelete",
+        "summary": "Delete the installed developer channel.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideloadDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The installer result view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SideloadView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/session/logs/{source}": {
+      "get": {
+        "operationId": "getSessionLogs",
+        "summary": "Read buffered log lines for one source.",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "description": "The log source name.",
+            "schema": {
+              "$ref": "#/components/schemas/LogSource"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Return lines with a cursor above this value.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum number of lines to return (0 to 10000, default 1000).",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000,
+              "default": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of buffered log lines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "streamSessionEvents",
+        "summary": "Stream session events over server-sent events.",
+        "parameters": [
+          {
+            "name": "logs",
+            "in": "query",
+            "required": false,
+            "description": "Include log events in the stream (default true).",
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A text/event-stream feed. Each event carries one event name (state, video, notice, action, log, closed, or lagged) and one compact JSON data line. The stream begins with state and video, sends a keep-alive comment every 15 s, and ends after closed or at server shutdown.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The per-host bearer token."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "The request input is not valid.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "The API token is absent or not valid.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The Host or Origin check, or a session rule, refused the request.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "The request body is above the size limit.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "The session is not ready or the upstream service is not available.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "GatewayTimeout": {
+        "description": "The wait reached its time limit.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The requested device or snapshot does not exist.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The device is busy or the run ID does not match.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "kind",
+          "exit_code",
+          "message",
+          "api_code"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "The snake_case name of the error kind."
+          },
+          "exit_code": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "The shell exit code of the error kind."
+          },
+          "message": {
+            "type": "string",
+            "description": "The error message."
+          },
+          "api_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The API error code, when present."
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        }
+      },
+      "HealthView": {
+        "type": "object",
+        "required": [
+          "status",
+          "pid",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "The health text, always ok."
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The process ID of the host."
+          },
+          "version": {
+            "type": "string",
+            "description": "The version text of the host."
+          }
+        }
+      },
+      "StopField": {
+        "type": "string",
+        "enum": [
+          "default",
+          "keep",
+          "stop"
+        ],
+        "description": "The stop policy requested on session close."
+      },
+      "CloseRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stop": {
+            "$ref": "#/components/schemas/StopField",
+            "default": "default"
+          },
+          "force": {
+            "type": "boolean",
+            "default": false,
+            "description": "Permit a stop of a foreign run. Valid only when stop is stop."
+          }
+        }
+      },
+      "KeysAction": {
+        "type": "string",
+        "enum": [
+          "press",
+          "down",
+          "up",
+          "release"
+        ],
+        "description": "The remote key action."
+      },
+      "KeysRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/KeysAction"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "delay_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000,
+            "default": 0,
+            "description": "The delay between key presses in milliseconds. Valid only for press."
+          }
+        }
+      },
+      "KeysResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "outcomes"
+        ],
+        "properties": {
+          "outcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeysOutcome"
+            }
+          }
+        }
+      },
+      "TextRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The literal text to send to the device."
+          },
+          "delay_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000,
+            "default": 0,
+            "description": "The delay between key presses in milliseconds."
+          }
+        }
+      },
+      "LaunchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app"
+        ],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "The app ID to launch."
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Optional launch parameters sent in sorted key order."
+          }
+        }
+      },
+      "RunClassView": {
+        "type": "string",
+        "enum": [
+          "owned",
+          "user",
+          "foreign"
+        ],
+        "description": "The ownership class of a device run."
+      },
+      "RunProof": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "status",
+          "ended_at",
+          "runtime_secs",
+          "cost_usd"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime_secs": {
+            "type": "integer"
+          },
+          "cost_usd": {
+            "type": "number"
+          }
+        }
+      },
+      "SessionState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "starting"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "booting"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "ready"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "stopping"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "proof"
+            ],
+            "properties": {
+              "state": {
+                "const": "stopped"
+              },
+              "proof": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProof"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "closed"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "kind",
+              "message"
+            ],
+            "properties": {
+              "state": {
+                "const": "failed"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "VideoState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "const": "off"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "attempt"
+            ],
+            "properties": {
+              "state": {
+                "const": "connecting"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "transport"
+            ],
+            "properties": {
+              "state": {
+                "const": "live"
+              },
+              "transport": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "attempt",
+              "delay_ms",
+              "message"
+            ],
+            "properties": {
+              "state": {
+                "const": "retry"
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delay_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "message"
+            ],
+            "properties": {
+              "state": {
+                "const": "failed"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "ActionKind": {
+        "type": "string",
+        "enum": [
+          "sideload",
+          "launch",
+          "press",
+          "type"
+        ]
+      },
+      "ActionView": {
+        "type": "object",
+        "required": [
+          "action",
+          "ok",
+          "message"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ActionKind"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NoticeCode": {
+        "type": "string",
+        "enum": [
+          "token_expires_soon",
+          "test_server",
+          "open_owned_run",
+          "stop_in_progress",
+          "recording",
+          "runtime_warning",
+          "idle_stop",
+          "stop_wait_time_limit",
+          "run_ended",
+          "run_changed",
+          "no_run_record",
+          "protected_skipped",
+          "reap_needs_approval",
+          "stale_instance"
+        ]
+      },
+      "Notice": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/NoticeCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionView": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "device_name",
+          "run_id",
+          "class",
+          "attached",
+          "keep_running",
+          "state",
+          "video",
+          "max_runtime_secs",
+          "runtime_secs",
+          "remaining_secs",
+          "cost_usd",
+          "idle_stop_secs",
+          "idle_secs",
+          "held_keys",
+          "first_actions",
+          "notices"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "class": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunClassView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attached": {
+            "type": "boolean"
+          },
+          "keep_running": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SessionState"
+          },
+          "video": {
+            "$ref": "#/components/schemas/VideoState"
+          },
+          "max_runtime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "runtime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remaining_secs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "idle_stop_secs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "idle_secs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "held_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "first_actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionView"
+            }
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            }
+          }
+        }
+      },
+      "CloseReason": {
+        "type": "string",
+        "enum": [
+          "stop_at_exit",
+          "explicit_stop",
+          "keep_running",
+          "attached",
+          "not_running",
+          "idle_stop",
+          "failed"
+        ]
+      },
+      "CloseOutcome": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "run_id",
+          "class",
+          "reason",
+          "stop_sent",
+          "shutdown",
+          "proof",
+          "notices"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "class": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunClassView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CloseReason"
+          },
+          "stop_sent": {
+            "type": "boolean"
+          },
+          "shutdown": {
+            "type": "boolean"
+          },
+          "proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunProof"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            }
+          }
+        }
+      },
+      "KeyAction": {
+        "type": "string",
+        "enum": [
+          "press",
+          "down",
+          "up"
+        ]
+      },
+      "KeysOutcome": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "run_id",
+          "action",
+          "keys",
+          "delay_ms"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "action": {
+            "$ref": "#/components/schemas/KeyAction"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "delay_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "TextOutcome": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "run_id",
+          "characters",
+          "delay_ms"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "characters": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "delay_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AppView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ActiveAppView": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "app",
+          "screensaver"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "app": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "screensaver": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "LaunchOutcome": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "run_id",
+          "app_id",
+          "params",
+          "status"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        }
+      },
+      "EcpView": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "method",
+          "path",
+          "status",
+          "content_type",
+          "body"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "type": "string"
+          }
+        }
+      },
+      "LogSource": {
+        "type": "string",
+        "enum": [
+          "firmware",
+          "brightscript",
+          "scenegraph",
+          "screensaver"
+        ]
+      },
+      "LogEntry": {
+        "type": "object",
+        "required": [
+          "cursor",
+          "text"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "LogPage": {
+        "type": "object",
+        "required": [
+          "source",
+          "lines",
+          "next_cursor",
+          "dropped",
+          "connected"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/LogSource"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogEntry"
+            }
+          },
+          "next_cursor": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "connected": {
+            "type": "boolean"
+          }
+        }
+      },
+      "StillFormat": {
+        "type": "string",
+        "enum": [
+          "png",
+          "jpeg"
+        ]
+      },
+      "AreaField": {
+        "type": "string",
+        "enum": [
+          "active",
+          "full"
+        ]
+      },
+      "StillForm": {
+        "type": "string",
+        "enum": [
+          "image",
+          "json"
+        ]
+      },
+      "ImageView": {
+        "type": "object",
+        "required": [
+          "width",
+          "height",
+          "rgba_md5"
+        ],
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rgba_md5": {
+            "type": "string"
+          }
+        }
+      },
+      "FrameView": {
+        "type": "object",
+        "required": [
+          "width",
+          "height",
+          "timestamp_90khz",
+          "keyframe",
+          "sequence",
+          "yuv_md5"
+        ],
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timestamp_90khz": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "keyframe": {
+            "type": "boolean"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "yuv_md5": {
+            "type": "string"
+          }
+        }
+      },
+      "RectView": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AreaView": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height",
+          "rule"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rule": {
+            "type": "string"
+          }
+        }
+      },
+      "ColorView": {
+        "type": "object",
+        "required": [
+          "matrix",
+          "range"
+        ],
+        "properties": {
+          "matrix": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          }
+        }
+      },
+      "DecoderView": {
+        "type": "object",
+        "required": [
+          "backend",
+          "name",
+          "version",
+          "hardware"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hardware": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "DecodeStatsView": {
+        "type": "object",
+        "required": [
+          "units",
+          "frames",
+          "skipped",
+          "dropped",
+          "errors",
+          "resets"
+        ],
+        "properties": {
+          "units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "frames": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resets": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "StillTimesView": {
+        "type": "object",
+        "required": [
+          "first_packet_ms",
+          "first_keyframe_ms",
+          "first_frame_ms",
+          "capture_ms",
+          "decode_ms_mean",
+          "decode_ms_max",
+          "convert_ms",
+          "encode_ms"
+        ],
+        "properties": {
+          "first_packet_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "first_keyframe_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "first_frame_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "capture_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "decode_ms_mean": {
+            "type": "number"
+          },
+          "decode_ms_max": {
+            "type": "number"
+          },
+          "convert_ms": {
+            "type": "number"
+          },
+          "encode_ms": {
+            "type": "number"
+          }
+        }
+      },
+      "ScreenshotView": {
+        "type": "object",
+        "required": [
+          "source",
+          "device_id",
+          "run_id",
+          "path",
+          "format",
+          "bytes",
+          "image",
+          "frame",
+          "active_area",
+          "crop",
+          "color",
+          "decoder",
+          "decode",
+          "times",
+          "transport"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "$ref": "#/components/schemas/StillFormat"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "image": {
+            "$ref": "#/components/schemas/ImageView"
+          },
+          "frame": {
+            "$ref": "#/components/schemas/FrameView"
+          },
+          "active_area": {
+            "$ref": "#/components/schemas/AreaView"
+          },
+          "crop": {
+            "$ref": "#/components/schemas/RectView"
+          },
+          "color": {
+            "$ref": "#/components/schemas/ColorView"
+          },
+          "decoder": {
+            "$ref": "#/components/schemas/DecoderView"
+          },
+          "decode": {
+            "$ref": "#/components/schemas/DecodeStatsView"
+          },
+          "times": {
+            "$ref": "#/components/schemas/StillTimesView"
+          },
+          "transport": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StillJson": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "still",
+          "image_base64"
+        ],
+        "properties": {
+          "still": {
+            "$ref": "#/components/schemas/ScreenshotView"
+          },
+          "image_base64": {
+            "type": "string"
+          }
+        }
+      },
+      "StateName": {
+        "type": "string",
+        "enum": [
+          "starting",
+          "booting",
+          "ready",
+          "stopping",
+          "stopped",
+          "closed",
+          "failed"
+        ]
+      },
+      "WaitKind": {
+        "type": "string",
+        "enum": [
+          "state",
+          "end",
+          "video_live",
+          "stable"
+        ]
+      },
+      "WaitRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "for"
+        ],
+        "properties": {
+          "for": {
+            "$ref": "#/components/schemas/WaitKind"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StateName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quiet_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 600000
+          }
+        }
+      },
+      "WaitOutcome": {
+        "type": "object",
+        "required": [
+          "condition",
+          "waited_ms",
+          "state",
+          "video",
+          "frame_sequence",
+          "changed_fraction"
+        ],
+        "properties": {
+          "condition": {
+            "type": "string"
+          },
+          "waited_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/SessionState"
+          },
+          "video": {
+            "$ref": "#/components/schemas/VideoState"
+          },
+          "frame_sequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "changed_fraction": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "SideloadRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "archive_base64"
+        ],
+        "properties": {
+          "archive_base64": {
+            "type": "string"
+          },
+          "dev_password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SideloadDeleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dev_password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SideloadResult": {
+        "type": "string",
+        "enum": [
+          "installed",
+          "identical",
+          "deleted"
+        ]
+      },
+      "InstallerMessageView": {
+        "type": "object",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "SideloadView": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "run_id",
+          "outcome",
+          "route",
+          "messages"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/SideloadResult"
+          },
+          "route": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstallerMessageView"
+            }
+          }
+        }
+      },
+      "SessionEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "event",
+              "state"
+            ],
+            "properties": {
+              "event": {
+                "const": "state"
+              },
+              "state": {
+                "$ref": "#/components/schemas/SessionState"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "event",
+              "video"
+            ],
+            "properties": {
+              "event": {
+                "const": "video"
+              },
+              "video": {
+                "$ref": "#/components/schemas/VideoState"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "event",
+              "notice"
+            ],
+            "properties": {
+              "event": {
+                "const": "notice"
+              },
+              "notice": {
+                "$ref": "#/components/schemas/Notice"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "event",
+              "action"
+            ],
+            "properties": {
+              "event": {
+                "const": "action"
+              },
+              "action": {
+                "$ref": "#/components/schemas/ActionView"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "event",
+              "source",
+              "cursor",
+              "text"
+            ],
+            "properties": {
+              "event": {
+                "const": "log"
+              },
+              "source": {
+                "$ref": "#/components/schemas/LogSource"
+              },
+              "cursor": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "event",
+              "outcome"
+            ],
+            "properties": {
+              "event": {
+                "const": "closed"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/CloseOutcome"
+              }
+            }
+          }
+        ]
+      },
+      "UsageScopeField": {
+        "type": "string",
+        "enum": [
+          "user",
+          "org"
+        ]
+      },
+      "UsageIntervalField": {
+        "type": "string",
+        "enum": [
+          "hour",
+          "day",
+          "week",
+          "month"
+        ]
+      },
+      "DeviceTypeField": {
+        "type": "string",
+        "enum": [
+          "tv",
+          "stb"
+        ]
+      },
+      "NewDeviceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/DeviceTypeField"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DevicePatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StartRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_runtime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "allow_base": {
+            "type": "boolean",
+            "default": false
+          },
+          "allow_protected": {
+            "type": "boolean",
+            "default": false
+          },
+          "wait_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      },
+      "StopRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "force": {
+            "type": "boolean",
+            "default": false
+          },
+          "allow_protected": {
+            "type": "boolean",
+            "default": false
+          },
+          "wait": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "NewSnapshotRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SnapshotPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "UserView": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "email",
+          "full_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "full_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OrganisationView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "max_devices",
+          "max_snapshots",
+          "max_project_runtime_secs",
+          "current_devices"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "max_devices": {
+            "type": "integer"
+          },
+          "max_snapshots": {
+            "type": "integer"
+          },
+          "max_project_runtime_secs": {
+            "type": "integer"
+          },
+          "current_devices": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "TrialView": {
+        "type": "object",
+        "required": [
+          "plan_status",
+          "mins_limit",
+          "mins_used"
+        ],
+        "properties": {
+          "plan_status": {
+            "type": "string"
+          },
+          "mins_limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mins_used": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "MeView": {
+        "type": "object",
+        "required": [
+          "user",
+          "organisation",
+          "trial"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/UserView"
+          },
+          "organisation": {
+            "$ref": "#/components/schemas/OrganisationView"
+          },
+          "trial": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TrialView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UsageScope": {
+        "type": "string",
+        "enum": [
+          "user",
+          "organisation"
+        ]
+      },
+      "UsageBucketView": {
+        "type": "object",
+        "required": [
+          "start",
+          "stop",
+          "minutes",
+          "user_email"
+        ],
+        "properties": {
+          "start": {
+            "type": "string"
+          },
+          "stop": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "integer"
+          },
+          "user_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UsageView": {
+        "type": "object",
+        "required": [
+          "scope",
+          "start",
+          "end",
+          "interval",
+          "total_minutes",
+          "cost_usd",
+          "buckets"
+        ],
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/UsageScope"
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "interval": {
+            "type": "string"
+          },
+          "total_minutes": {
+            "type": "integer"
+          },
+          "cost_usd": {
+            "type": "number"
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageBucketView"
+            }
+          }
+        }
+      },
+      "FirmwareView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "device_type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device_type": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceState": {
+        "type": "string",
+        "enum": [
+          "shutdown",
+          "pending",
+          "running",
+          "other"
+        ]
+      },
+      "DeviceRunView": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "class",
+          "creator_id",
+          "started_at",
+          "running_at",
+          "max_runtime_secs",
+          "snapshot_id",
+          "snapshot_name",
+          "firmware_id"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "class": {
+            "$ref": "#/components/schemas/RunClassView"
+          },
+          "creator_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "running_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_runtime_secs": {
+            "type": "integer"
+          },
+          "snapshot_id": {
+            "type": "integer"
+          },
+          "snapshot_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firmware_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DeviceView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "device_type",
+          "status",
+          "firmware",
+          "firmware_id",
+          "last_snapshot_id",
+          "last_snapshot_name",
+          "note",
+          "serial_number",
+          "run"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "device_type": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceState"
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firmware_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_snapshot_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_snapshot_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serial_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceRunView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SnapshotRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "FirmwareRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StartOutcome": {
+        "type": "object",
+        "required": [
+          "device",
+          "run_id",
+          "snapshot",
+          "firmware",
+          "max_runtime_secs",
+          "waited",
+          "notices"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceView"
+          },
+          "run_id": {
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/SnapshotRef"
+          },
+          "firmware": {
+            "$ref": "#/components/schemas/FirmwareRef"
+          },
+          "max_runtime_secs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "waited": {
+            "type": "boolean"
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            }
+          }
+        }
+      },
+      "StopOutcome": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "device_name",
+          "run_id",
+          "class",
+          "stop_sent",
+          "status",
+          "runtime_secs",
+          "cost_usd",
+          "notices"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "class": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunClassView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stop_sent": {
+            "type": "boolean"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runtime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            }
+          }
+        }
+      },
+      "RunView": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "status",
+          "class",
+          "creator_id",
+          "creator_username",
+          "started_at",
+          "running_at",
+          "ended_at",
+          "runtime_secs",
+          "max_runtime_secs",
+          "snapshot_id",
+          "snapshot_name",
+          "firmware",
+          "cost_usd"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "class": {
+            "$ref": "#/components/schemas/RunClassView"
+          },
+          "creator_id": {
+            "type": "string"
+          },
+          "creator_username": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "running_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime_secs": {
+            "type": "integer"
+          },
+          "max_runtime_secs": {
+            "type": "integer"
+          },
+          "snapshot_id": {
+            "type": "integer"
+          },
+          "snapshot_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "type": "number"
+          }
+        }
+      },
+      "SnapshotView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "base",
+          "live",
+          "ready",
+          "created_at",
+          "note",
+          "parent_id",
+          "firmware",
+          "firmware_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base": {
+            "type": "boolean"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firmware_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DeletedSnapshot": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "snapshot"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/SnapshotRef"
+          }
+        }
+      }
+    }
+  }
+}

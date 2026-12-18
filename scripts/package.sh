@@ -1,0 +1,431 @@
+#!/usr/bin/env bash
+# Make the release packages (docs/architecture.md section 6).
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "${script_dir}/.." && pwd)"
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/package.sh <command> [options]
+
+Make the macOS and Windows release packages for Roku Vision.
+
+Commands:
+  version
+      Print the workspace version from the root Cargo.toml.
+
+  check-tag <tag>
+      Exit 0 when <tag> is v<version>. Else print an error and exit 1.
+
+  macos --binary <path> --out <dir> [--notices <file>] [--no-dmg] [--no-sign]
+      Make <dir>/Roku Vision.app and <dir>/roku-vision-<version>-macos-universal.dmg.
+
+  windows --cli <path> --launcher <path> --out <dir> [--notices <file>]
+      Make <dir>/roku-vision-<version>-windows-x86_64.zip.
+
+Options:
+  -h, --help  Show this text.
+EOF
+}
+
+log() {
+    printf 'package: %s\n' "$*" >&2
+}
+
+die() {
+    printf 'package: %s\n' "$*" >&2
+    exit 1
+}
+
+usage_error() {
+    printf 'package: %s\n' "$*" >&2
+    usage >&2
+    exit 2
+}
+
+require_cmd() {
+    local cmd="$1"
+    if ! command -v "${cmd}" >/dev/null 2>&1; then
+        die "${cmd} is not installed"
+    fi
+}
+
+require_file() {
+    local label="$1"
+    local path="$2"
+    if [ ! -f "${path}" ]; then
+        die "${label} does not exist: ${path}"
+    fi
+}
+
+abs_existing_file() {
+    local path="$1"
+    local dir
+    local base
+    dir="$(cd "$(dirname "${path}")" && pwd)"
+    base="$(basename "${path}")"
+    if [ "${dir}" = "/" ]; then
+        printf '/%s\n' "${base}"
+    else
+        printf '%s/%s\n' "${dir}" "${base}"
+    fi
+}
+
+read_version() {
+    local cargo_toml="${repo_root}/Cargo.toml"
+    require_file "Cargo.toml" "${cargo_toml}"
+
+    local ver
+    ver="$(awk '
+        { sub(/\r$/, "") }
+        /^\[workspace\.package\][[:space:]]*(#.*)?$/ { in_table = 1; next }
+        /^\[/ { in_table = 0 }
+        in_table && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+            line = $0
+            sub(/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/, "", line)
+            sub(/".*/, "", line)
+            print line
+            exit 0
+        }
+    ' "${cargo_toml}")"
+
+    if [ -z "${ver}" ]; then
+        die "version is absent from [workspace.package] in ${cargo_toml}"
+    fi
+
+    printf '%s\n' "${ver}"
+}
+
+cmd_version() {
+    if [ "$#" -ne 0 ]; then
+        usage_error "version takes no argument"
+    fi
+    read_version
+}
+
+cmd_check_tag() {
+    if [ "$#" -ne 1 ]; then
+        usage_error "check-tag needs one tag argument"
+    fi
+
+    local tag="$1"
+    local ver
+    ver="$(read_version)"
+
+    if [ "${tag}" != "v${ver}" ]; then
+        die "the tag ${tag} does not agree with the version ${ver}"
+    fi
+}
+
+cmd_macos() {
+    local binary=""
+    local out_dir=""
+    local notices=""
+    local no_dmg=0
+    local no_sign=0
+
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --binary)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                binary="$2"
+                shift 2
+                ;;
+            --out)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                out_dir="$2"
+                shift 2
+                ;;
+            --notices)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                notices="$2"
+                shift 2
+                ;;
+            --no-dmg)
+                no_dmg=1
+                shift
+                ;;
+            --no-sign)
+                no_sign=1
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                usage_error "unknown option for macos: $1"
+                ;;
+        esac
+    done
+
+    if [ -z "${binary}" ]; then
+        usage_error "macos needs --binary"
+    fi
+    if [ -z "${out_dir}" ]; then
+        usage_error "macos needs --out"
+    fi
+
+    require_file "binary" "${binary}"
+    binary="$(abs_existing_file "${binary}")"
+
+    if [ -n "${notices}" ]; then
+        require_file "notices file" "${notices}"
+        notices="$(abs_existing_file "${notices}")"
+    fi
+
+    local plist_in="${repo_root}/packaging/macos/Info.plist.in"
+    local icns="${repo_root}/packaging/macos/roku-vision.icns"
+    local license_mit="${repo_root}/LICENSE-MIT"
+    local license_apache="${repo_root}/LICENSE-APACHE"
+    local readme="${repo_root}/README.md"
+
+    require_file "Info.plist template" "${plist_in}"
+    require_file "icon file" "${icns}"
+    require_file "license file" "${license_mit}"
+    require_file "license file" "${license_apache}"
+    require_file "README file" "${readme}"
+
+    if [ "${no_sign}" -eq 0 ]; then
+        require_cmd codesign
+    fi
+    if [ "${no_dmg}" -eq 0 ]; then
+        require_cmd hdiutil
+    fi
+
+    local ver
+    ver="$(read_version)"
+
+    mkdir -p "${out_dir}"
+    out_dir="$(cd "${out_dir}" && pwd)"
+
+    local app_dir="${out_dir}/Roku Vision.app"
+    rm -rf "${app_dir}"
+    mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources"
+
+    local escaped_ver
+    escaped_ver="$(printf '%s' "${ver}" | sed 's/[\\/&]/\\&/g')"
+    sed "s/@VERSION@/${escaped_ver}/g" "${plist_in}" >"${app_dir}/Contents/Info.plist"
+
+    cp "${binary}" "${app_dir}/Contents/MacOS/roku-vision"
+    chmod 755 "${app_dir}/Contents/MacOS/roku-vision"
+    cp "${icns}" "${app_dir}/Contents/Resources/roku-vision.icns"
+    cp "${license_mit}" "${app_dir}/Contents/Resources/LICENSE-MIT"
+    cp "${license_apache}" "${app_dir}/Contents/Resources/LICENSE-APACHE"
+    cp "${readme}" "${app_dir}/Contents/Resources/README.md"
+
+    if [ -n "${notices}" ]; then
+        cp "${notices}" "${app_dir}/Contents/Resources/THIRD-PARTY-LICENSES.html"
+    fi
+
+    printf 'APPL????' >"${app_dir}/Contents/PkgInfo"
+    log "wrote ${app_dir}"
+
+    if [ "${no_sign}" -eq 0 ]; then
+        log "sign ${app_dir}"
+        codesign --force --sign - "${app_dir}" >&2
+        codesign --verify --strict --verbose=2 "${app_dir}" >&2
+    fi
+
+    local dmg_path=""
+    if [ "${no_dmg}" -eq 0 ]; then
+        local stage_dir="${out_dir}/dmg-staging"
+        dmg_path="${out_dir}/roku-vision-${ver}-macos-universal.dmg"
+
+        rm -rf "${stage_dir}"
+        mkdir -p "${stage_dir}"
+
+        if command -v ditto >/dev/null 2>&1; then
+            ditto "${app_dir}" "${stage_dir}/Roku Vision.app"
+        else
+            cp -R "${app_dir}" "${stage_dir}/Roku Vision.app"
+        fi
+        ln -s /Applications "${stage_dir}/Applications"
+
+        local attempt=1
+        local max_attempts=3
+        local created=0
+        while [ "${attempt}" -le "${max_attempts}" ]; do
+            log "make ${dmg_path} (try ${attempt} of ${max_attempts})"
+            if hdiutil create -volname "Roku Vision" -srcfolder "${stage_dir}" \
+                -format UDZO -ov "${dmg_path}" >&2; then
+                created=1
+                break
+            fi
+            if [ "${attempt}" -lt "${max_attempts}" ]; then
+                sleep 5
+            fi
+            attempt=$((attempt + 1))
+        done
+
+        rm -rf "${stage_dir}"
+        if [ "${created}" -ne 1 ]; then
+            die "hdiutil failed after ${max_attempts} tries"
+        fi
+    fi
+
+    printf '%s\n' "${app_dir}"
+    if [ -n "${dmg_path}" ]; then
+        printf '%s\n' "${dmg_path}"
+    fi
+}
+
+cmd_windows() {
+    local cli_bin=""
+    local launcher_bin=""
+    local out_dir=""
+    local notices=""
+
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --cli)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                cli_bin="$2"
+                shift 2
+                ;;
+            --launcher)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                launcher_bin="$2"
+                shift 2
+                ;;
+            --out)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                out_dir="$2"
+                shift 2
+                ;;
+            --notices)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                notices="$2"
+                shift 2
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                usage_error "unknown option for windows: $1"
+                ;;
+        esac
+    done
+
+    if [ -z "${cli_bin}" ]; then
+        usage_error "windows needs --cli"
+    fi
+    if [ -z "${launcher_bin}" ]; then
+        usage_error "windows needs --launcher"
+    fi
+    if [ -z "${out_dir}" ]; then
+        usage_error "windows needs --out"
+    fi
+
+    require_file "CLI binary" "${cli_bin}"
+    cli_bin="$(abs_existing_file "${cli_bin}")"
+
+    require_file "launcher binary" "${launcher_bin}"
+    launcher_bin="$(abs_existing_file "${launcher_bin}")"
+
+    if [ -n "${notices}" ]; then
+        require_file "notices file" "${notices}"
+        notices="$(abs_existing_file "${notices}")"
+    fi
+
+    local license_mit="${repo_root}/LICENSE-MIT"
+    local license_apache="${repo_root}/LICENSE-APACHE"
+    local readme="${repo_root}/README.md"
+
+    require_file "license file" "${license_mit}"
+    require_file "license file" "${license_apache}"
+    require_file "README file" "${readme}"
+
+    local zip_tool=""
+    if command -v 7z >/dev/null 2>&1; then
+        zip_tool="7z"
+    elif command -v zip >/dev/null 2>&1; then
+        zip_tool="zip"
+    else
+        die "7z or zip is not installed"
+    fi
+
+    local ver
+    ver="$(read_version)"
+
+    mkdir -p "${out_dir}"
+    out_dir="$(cd "${out_dir}" && pwd)"
+
+    local stage_name="roku-vision-${ver}-windows-x86_64"
+    local stage_dir="${out_dir}/${stage_name}"
+    local zip_name="${stage_name}.zip"
+    local zip_path="${out_dir}/${zip_name}"
+
+    rm -rf "${stage_dir}"
+    mkdir -p "${stage_dir}"
+
+    cp "${cli_bin}" "${stage_dir}/roku-vision.exe"
+    cp "${launcher_bin}" "${stage_dir}/roku-vision-window.exe"
+    cp "${license_mit}" "${stage_dir}/LICENSE-MIT"
+    cp "${license_apache}" "${stage_dir}/LICENSE-APACHE"
+    cp "${readme}" "${stage_dir}/README.md"
+
+    if [ -n "${notices}" ]; then
+        cp "${notices}" "${stage_dir}/THIRD-PARTY-LICENSES.html"
+    fi
+
+    rm -f "${zip_path}"
+    log "make ${zip_path} with ${zip_tool}"
+    (
+        cd "${out_dir}"
+        if [ "${zip_tool}" = "7z" ]; then
+            7z a -tzip "${zip_name}" "${stage_name}" >&2
+        else
+            zip -r -q "${zip_name}" "${stage_name}" >&2
+        fi
+    )
+    rm -rf "${stage_dir}"
+
+    printf '%s\n' "${zip_path}"
+}
+
+if [ "$#" -eq 0 ]; then
+    usage >&2
+    exit 2
+fi
+
+command_name="$1"
+shift
+
+case "${command_name}" in
+    version)
+        cmd_version "$@"
+        ;;
+    check-tag)
+        cmd_check_tag "$@"
+        ;;
+    macos)
+        cmd_macos "$@"
+        ;;
+    windows)
+        cmd_windows "$@"
+        ;;
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage_error "unknown command: ${command_name}"
+        ;;
+esac

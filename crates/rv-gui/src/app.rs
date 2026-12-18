@@ -1,0 +1,1759 @@
+//! `eframe::App` implementation for the Roku Vision window.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use rv_engine::frame::{RgbaImage, encode_png};
+use rv_engine::{
+    Account, AccountOptions, AudioSlot, CancellationToken, DeviceView, FirstActions, OpenMode,
+    Secret, Session, SessionOptions, SessionView, SideloadResult, SideloadView, StartOptions,
+    StateName, TokenStore,
+};
+
+use crate::audio::{AudioControl, AudioOutput, OutputState, sound_row};
+use crate::controller::{
+    Controller, FrameSink, InputHandle, UiMsg, spawn_frame_feeder, spawn_input_worker,
+};
+use crate::keymap::{InputTranslator, KeyMap};
+use crate::layout::{PANEL_WIDTH, PanelSide, STATUS_HEIGHT, fit_aspect};
+use crate::panel::{ButtonTracker, PANEL_ACTIONS, PANEL_ROWS, PanelAction, RemoteButton};
+use crate::screens::{
+    RowAction, Screen, StartChoices, StartForm, TOKEN_STEPS, approval_question, device_rows,
+    first_screen, needs_approval, new_device_request, screen_after_login, start_form,
+    start_options, token_text,
+};
+use crate::script::{ScriptAction, ScriptInputs, ScriptReport, ScriptRunner};
+use crate::stats::{
+    AdapterView, AudioStatsView, BufferStatsView, WindowStats, WindowStatsView, stats_line,
+};
+use crate::status::{
+    DeviceFacts, HELP_TEXT, close_text, runtime_warning, status_line, video_area_text, video_label,
+};
+use crate::video::VideoTexture;
+use crate::{GuiInputs, GuiOutcome, SessionHook, WindowOptions};
+
+pub(crate) const BASE_TITLE: &str = "Roku Vision";
+const MESSAGE_LIFETIME: Duration = Duration::from_secs(10);
+const REPAINT_INTERVAL: Duration = Duration::from_millis(500);
+const STATS_PUBLISH_INTERVAL: Duration = Duration::from_secs(1);
+const NO_DEV_PASSWORD_MESSAGE: &str =
+    "no developer password; pass --dev-password-file or set RCE_DEV_PASSWORD";
+
+/// Shared output slot filled by [`RvApp`] and read by [`crate::run`].
+#[derive(Default)]
+pub(crate) struct OutcomeSlot {
+    pub(crate) session: Option<Session>,
+    pub(crate) stats: WindowStatsView,
+    pub(crate) script: Option<ScriptReport>,
+}
+
+impl OutcomeSlot {
+    pub(crate) fn take(&mut self) -> GuiOutcome {
+        GuiOutcome {
+            session: self.session.take(),
+            stats: std::mem::take(&mut self.stats),
+            script: self.script.take(),
+        }
+    }
+}
+
+struct TimedMessage {
+    text: String,
+    shown_at: Instant,
+    is_error: bool,
+}
+
+enum Dialog {
+    NewDevice {
+        name: String,
+        kind: String,
+        error: Option<String>,
+        busy: bool,
+    },
+    Start {
+        device: DeviceView,
+        choices: Option<StartChoices>,
+        form: StartForm,
+        error: Option<String>,
+    },
+    Approval {
+        device: DeviceView,
+        options: Box<SessionOptions>,
+        from_initial_open: bool,
+    },
+    Sideload {
+        path: String,
+        error: Option<String>,
+    },
+    Snapshot {
+        device_id: i64,
+        name: String,
+        error: Option<String>,
+    },
+    StopConfirm {
+        run_id: Option<i64>,
+    },
+}
+
+enum DeviceClick {
+    Start(DeviceView),
+    Attach(DeviceView),
+    AttachWithApproval(DeviceView),
+}
+
+enum DialogEvent {
+    Close { to_devices: bool },
+    Open(Box<SessionOptions>),
+    CreateDevice { name: String, kind: String },
+    SideloadInstall(PathBuf),
+    SideloadRemove,
+    Snapshot { device_id: i64, name: String },
+    StopSession,
+}
+
+/// Main `eframe` application for the Roku Vision window.
+pub(crate) struct RvApp {
+    runtime: tokio::runtime::Handle,
+    account_options: AccountOptions,
+    token_store: Arc<dyn TokenStore>,
+    has_account: bool,
+    pending_open: Option<SessionOptions>,
+    defaults: SessionOptions,
+    dev_password: Option<Secret>,
+    still_dir: PathBuf,
+    on_session: Option<SessionHook>,
+    cancel: CancellationToken,
+    controller: Controller,
+    rx: Receiver<UiMsg>,
+    outcome: Arc<Mutex<OutcomeSlot>>,
+    last_stats_publish: Option<Instant>,
+    screen: Screen,
+    panel_side: PanelSide,
+    stats_interval: Option<Duration>,
+    last_stats_log: Option<Instant>,
+    stats: WindowStats,
+    frames_presented: u64,
+    adapter_read: bool,
+    first_frame_logged: bool,
+    last_state_name: Option<StateName>,
+    last_video_label: Option<String>,
+    last_run_id: Option<i64>,
+    last_audio_state: Option<&'static str>,
+    last_audio_muted: Option<bool>,
+    last_title: String,
+    video: VideoTexture,
+    has_frame: bool,
+    session: Option<Session>,
+    facts: Option<DeviceFacts>,
+    input: Option<InputHandle>,
+    frame_sink: Option<Arc<FrameSink>>,
+    feeder_cancel: Option<CancellationToken>,
+    audio_control: Arc<AudioControl>,
+    audio_output: Option<AudioOutput>,
+    audio_slot: Option<AudioSlot>,
+    last_audio: AudioStatsView,
+    translator: InputTranslator,
+    tracker: ButtonTracker,
+    was_end_state: bool,
+    close_summary: Option<String>,
+    dismissed_warning: Option<String>,
+    message: Option<TimedMessage>,
+    token_input: String,
+    token_error: Option<String>,
+    token_busy: bool,
+    devices: Vec<DeviceView>,
+    devices_loaded: bool,
+    devices_loading: bool,
+    devices_error: Option<String>,
+    dialog: Option<Dialog>,
+    script: Option<ScriptRunner>,
+    script_failure_logged: bool,
+    script_events: Vec<egui::Event>,
+    script_focus: Option<bool>,
+    script_button: Option<RemoteButton>,
+    script_file_done: Option<Result<(), String>>,
+}
+
+impl RvApp {
+    /// Build a new window application from the creation context and caller options.
+    pub(crate) fn new(
+        cc: &eframe::CreationContext<'_>,
+        inputs: GuiInputs,
+        window: WindowOptions,
+        outcome: Arc<Mutex<OutcomeSlot>>,
+    ) -> Self {
+        let repaint_ctx = cc.egui_ctx.clone();
+        let notify = Arc::new(move || repaint_ctx.request_repaint());
+
+        let (account, token_error) = match inputs.token {
+            Some(token) => match Account::new(token, inputs.account_options.clone()) {
+                Ok(account) => (Some(Arc::new(account)), None),
+                Err(err) => (None, Some(err.message().to_owned())),
+            },
+            None => (None, None),
+        };
+        let has_account = account.is_some();
+        let screen = first_screen(has_account, inputs.open.is_some());
+        let (controller, rx) = Controller::new(inputs.runtime.clone(), account, notify);
+        let token_store: Arc<dyn TokenStore> = Arc::from(inputs.token_store);
+        let script = window.script.map(ScriptRunner::new);
+        let audio_control = Arc::new(AudioControl::new(window.mute));
+
+        Self {
+            runtime: inputs.runtime,
+            account_options: inputs.account_options,
+            token_store,
+            has_account,
+            pending_open: inputs.open,
+            defaults: inputs.defaults,
+            dev_password: inputs.dev_password,
+            still_dir: inputs.still_dir,
+            on_session: inputs.on_session,
+            cancel: inputs.cancel,
+            controller,
+            rx,
+            outcome,
+            last_stats_publish: None,
+            screen,
+            panel_side: window.remote,
+            stats_interval: window.stats_interval,
+            last_stats_log: None,
+            stats: WindowStats::default(),
+            frames_presented: 0,
+            adapter_read: false,
+            first_frame_logged: false,
+            last_state_name: None,
+            last_video_label: None,
+            last_run_id: None,
+            last_audio_state: None,
+            last_audio_muted: None,
+            last_title: String::from(BASE_TITLE),
+            video: VideoTexture::default(),
+            has_frame: false,
+            session: None,
+            facts: None,
+            input: None,
+            frame_sink: None,
+            feeder_cancel: None,
+            audio_control,
+            audio_output: None,
+            audio_slot: None,
+            last_audio: AudioStatsView::default(),
+            translator: InputTranslator::new(KeyMap::default()),
+            tracker: ButtonTracker::default(),
+            was_end_state: false,
+            close_summary: None,
+            dismissed_warning: None,
+            message: None,
+            token_input: String::new(),
+            token_error,
+            token_busy: false,
+            devices: Vec::new(),
+            devices_loaded: false,
+            devices_loading: false,
+            devices_error: None,
+            dialog: None,
+            script,
+            script_failure_logged: false,
+            script_events: Vec::new(),
+            script_focus: None,
+            script_button: None,
+            script_file_done: None,
+        }
+    }
+
+    fn record_adapter(&mut self, frame: &eframe::Frame) {
+        if self.adapter_read {
+            return;
+        }
+        if let Some(state) = frame.wgpu_render_state() {
+            let info = state.adapter.get_info();
+            let adapter = AdapterView {
+                backend: format!("{:?}", info.backend),
+                name: info.name,
+            };
+            if self.stats_interval.is_some() {
+                eprintln!("window: adapter {} {}", adapter.backend, adapter.name);
+            }
+            self.stats.set_adapter(adapter);
+            self.adapter_read = true;
+        }
+    }
+
+    fn drain_messages(&mut self, now: Instant) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                UiMsg::LoggedIn(result) => {
+                    self.token_input.clear();
+                    self.token_busy = false;
+                    match result {
+                        Ok(account) => {
+                            self.controller.set_account(account);
+                            self.has_account = true;
+                            self.token_error = None;
+                            self.screen = screen_after_login(self.pending_open.is_some());
+                        }
+                        Err(err) => {
+                            self.token_error = Some(err.message().to_owned());
+                        }
+                    }
+                }
+                UiMsg::Devices(result) => {
+                    self.devices_loading = false;
+                    self.devices_loaded = true;
+                    match result {
+                        Ok(devices) => {
+                            self.devices = devices;
+                            self.devices_error = None;
+                        }
+                        Err(err) => {
+                            self.devices_error = Some(err.message().to_owned());
+                        }
+                    }
+                }
+                UiMsg::DeviceCreated(result) => match result {
+                    Ok(device) => {
+                        if matches!(self.dialog, Some(Dialog::NewDevice { .. })) {
+                            self.dialog = None;
+                        }
+                        self.set_message(format!("Created device '{}'.", device.name), false, now);
+                        self.devices_loading = true;
+                        self.controller.load_devices();
+                    }
+                    Err(err) => {
+                        if let Some(Dialog::NewDevice { error, busy, .. }) = &mut self.dialog {
+                            *busy = false;
+                            *error = Some(err.message().to_owned());
+                        } else {
+                            self.set_message(err.message().to_owned(), true, now);
+                        }
+                    }
+                },
+                UiMsg::StartChoices { device_id, result } => {
+                    if let Some(Dialog::Start {
+                        device,
+                        choices,
+                        error,
+                        ..
+                    }) = &mut self.dialog
+                        && device.id == device_id
+                    {
+                        match result {
+                            Ok(loaded) => {
+                                *choices = Some(loaded);
+                                *error = None;
+                            }
+                            Err(err) => {
+                                *error = Some(err.message().to_owned());
+                            }
+                        }
+                    }
+                }
+                UiMsg::DeviceForOpen { options, result } => match result {
+                    Ok(device) => {
+                        if needs_approval(&device, options.allow_foreign) {
+                            self.dialog = Some(Dialog::Approval {
+                                device,
+                                options: Box::new(options),
+                                from_initial_open: true,
+                            });
+                        } else {
+                            self.begin_open(options);
+                        }
+                    }
+                    Err(err) => {
+                        self.set_message(err.message().to_owned(), true, now);
+                        if self.script.is_none() {
+                            self.screen = Screen::Devices;
+                        }
+                    }
+                },
+                UiMsg::Opened { result, facts } => match result {
+                    Ok(session) => self.attach_session(session, facts, now),
+                    Err(err) => {
+                        self.set_message(err.message().to_owned(), true, now);
+                        if self.session.is_none() && self.script.is_none() {
+                            self.screen = Screen::Devices;
+                        }
+                    }
+                },
+                UiMsg::StillSaved(result) => match result {
+                    Ok(path) => {
+                        self.set_message(format!("Saved still to {}.", path.display()), false, now);
+                    }
+                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                },
+                UiMsg::Sideload(result) => match result {
+                    Ok(view) => self.set_message(sideload_message(&view), false, now),
+                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                },
+                UiMsg::SnapshotSaved(result) => match result {
+                    Ok(view) => {
+                        let label = view
+                            .name
+                            .as_deref()
+                            .filter(|name| !name.is_empty())
+                            .map_or_else(
+                                || format!("snapshot {}", view.id),
+                                |name| format!("snapshot '{name}'"),
+                            );
+                        self.set_message(format!("Saved {label}."), false, now);
+                    }
+                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                },
+                UiMsg::Closed(result) => match result {
+                    Ok(outcome) => {
+                        let text = close_text(&outcome);
+                        self.close_summary = Some(text.clone());
+                        self.set_message(text, false, now);
+                    }
+                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                },
+                UiMsg::ScriptFile(result) => {
+                    self.script_file_done = Some(result);
+                }
+            }
+        }
+    }
+
+    fn start_pending_work(&mut self) {
+        if !self.has_account {
+            return;
+        }
+        if let Some(options) = self.pending_open.take() {
+            self.screen = Screen::Viewer;
+            self.controller.read_device_for_open(options);
+        }
+        if self.screen == Screen::Devices && !self.devices_loaded && !self.devices_loading {
+            self.devices_loading = true;
+            self.controller.load_devices();
+        }
+    }
+
+    fn begin_open(&mut self, options: SessionOptions) {
+        self.stop_feeder();
+        self.has_frame = false;
+        self.close_summary = None;
+        self.dismissed_warning = None;
+        self.screen = Screen::Viewer;
+        self.controller.open(options);
+    }
+
+    fn attach_session(&mut self, session: Session, facts: Option<DeviceFacts>, now: Instant) {
+        self.stop_feeder();
+        if let (Some(hook), Some(account)) = (self.on_session.as_ref(), self.controller.account()) {
+            hook(&session, &account);
+        }
+        let input = spawn_input_worker(&self.runtime, session.clone(), self.controller.notify());
+        let sink = Arc::new(FrameSink::new());
+        let feeder_cancel = CancellationToken::new();
+        if let Some(slot) = session.frames() {
+            spawn_frame_feeder(
+                &self.runtime,
+                slot,
+                Arc::clone(&sink),
+                self.controller.notify(),
+                feeder_cancel.clone(),
+            );
+        }
+        self.last_audio = AudioStatsView::default();
+        if let Some(slot) = session.audio() {
+            let output = AudioOutput::start(slot.clone(), Arc::clone(&self.audio_control));
+            self.audio_output = Some(output);
+            self.audio_slot = Some(slot);
+        }
+        self.session = Some(session);
+        self.facts = facts;
+        self.input = Some(input);
+        self.frame_sink = Some(sink);
+        self.feeder_cancel = Some(feeder_cancel);
+        self.has_frame = false;
+        self.first_frame_logged = false;
+        self.last_stats_log = None;
+        self.last_state_name = None;
+        self.last_video_label = None;
+        self.last_run_id = None;
+        self.last_audio_state = None;
+        self.last_audio_muted = None;
+        self.was_end_state = false;
+        self.close_summary = None;
+        self.dismissed_warning = None;
+        self.translator.reset();
+        self.tracker.reset();
+        self.stats.session_opened(now);
+        self.screen = Screen::Viewer;
+    }
+
+    fn audio_view(&self) -> AudioStatsView {
+        let muted = self.audio_control.muted();
+        let volume = self.audio_control.volume();
+        match &self.audio_output {
+            Some(output) => AudioStatsView {
+                output: output.state(),
+                muted,
+                volume,
+                buffer: self
+                    .audio_slot
+                    .as_ref()
+                    .map(|slot| BufferStatsView::from(slot.stats()))
+                    .unwrap_or_default(),
+                out: output.stats(),
+            },
+            None => AudioStatsView {
+                muted,
+                volume,
+                ..self.last_audio.clone()
+            },
+        }
+    }
+
+    fn stop_feeder(&mut self) {
+        if self.audio_output.is_some() || self.audio_slot.is_some() {
+            self.last_audio = self.audio_view();
+            self.audio_output = None;
+            self.audio_slot = None;
+        }
+        if let Some(token) = self.feeder_cancel.take() {
+            token.cancel();
+        }
+        self.frame_sink = None;
+    }
+
+    fn poll_script(&mut self, ctx: &egui::Context, now: Instant, view: Option<&SessionView>) {
+        let Some(runner) = self.script.as_mut() else {
+            return;
+        };
+        let input_pending = self.input.as_ref().map_or(0, InputHandle::pending);
+        let file_done = self.script_file_done.take();
+        let inputs = ScriptInputs {
+            now,
+            view,
+            frames_presented: self.frames_presented,
+            input_pending,
+            file_done,
+        };
+        let actions = runner.poll(&inputs);
+        let report = runner.report();
+        if !self.script_failure_logged
+            && let (Some(line), Some(message)) = (report.failed_line, report.message.as_deref())
+        {
+            eprintln!("script: failed at line {line}: {message}");
+            self.script_failure_logged = true;
+        }
+
+        let mut request_repaint = false;
+        for action in actions {
+            match action {
+                ScriptAction::Events(events) => {
+                    self.script_events.extend(events);
+                    request_repaint = true;
+                }
+                ScriptAction::FocusFlag(flag) => {
+                    self.script_focus = Some(flag);
+                    request_repaint = true;
+                }
+                ScriptAction::ButtonDown(button) => {
+                    self.script_button = Some(button);
+                    request_repaint = true;
+                }
+                ScriptAction::ButtonUp => {
+                    self.script_button = None;
+                    request_repaint = true;
+                }
+                ScriptAction::SaveStill(path) => {
+                    if let Some(session) = self.session.clone() {
+                        self.controller.still_to(session, path);
+                    } else {
+                        self.script_file_done = Some(Err(String::from("no open session")));
+                        request_repaint = true;
+                    }
+                }
+                ScriptAction::WindowShot(path) => {
+                    let tx = self.controller.sender();
+                    let notify = self.controller.notify();
+                    ctx.request_screenshot(move |image| {
+                        let rgba = color_image_to_rgba(&image);
+                        let result = encode_png(&rgba, &[])
+                            .map_err(|err| format!("cannot encode screenshot: {err}"))
+                            .and_then(|bytes| {
+                                fs::write(&path, &bytes).map_err(|err| {
+                                    format!("cannot write {}: {err}", path.display())
+                                })
+                            });
+                        let _ = tx.send(UiMsg::ScriptFile(result));
+                        notify();
+                    });
+                }
+                ScriptAction::Mark(name) => {
+                    eprintln!("script: mark {name}");
+                }
+                ScriptAction::Sound(on) => {
+                    self.audio_control.set_muted(!on);
+                    request_repaint = true;
+                }
+                ScriptAction::Volume(percent) => {
+                    self.audio_control.set_volume(percent);
+                    request_repaint = true;
+                }
+                ScriptAction::Close => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if request_repaint {
+            ctx.request_repaint();
+        }
+    }
+
+    fn upload_pending_frame(&mut self, frame: &eframe::Frame, now: Instant) {
+        let Some(sink) = self.frame_sink.as_ref() else {
+            return;
+        };
+        let dropped = sink.take_dropped();
+        for _ in 0..dropped {
+            self.stats.frame_dropped();
+        }
+        let Some(pending) = sink.take() else {
+            return;
+        };
+        let Some(render_state) = frame.wgpu_render_state() else {
+            return;
+        };
+        let upload = self.video.upload(render_state, &pending.rgba);
+        self.stats.frame_presented(now, pending.convert, upload);
+        self.frames_presented += 1;
+        let was_empty = !self.has_frame;
+        self.has_frame = true;
+        if was_empty && !self.first_frame_logged {
+            if self.stats_interval.is_some()
+                && let Some(ms) = self.stats.view().first_frame_ms
+            {
+                eprintln!("window: first frame after {ms} ms");
+            }
+            self.first_frame_logged = true;
+        }
+    }
+
+    fn log_stats_and_events(&mut self, now: Instant, view: Option<&SessionView>) {
+        let Some(interval) = self.stats_interval else {
+            return;
+        };
+        if let Some(view) = view {
+            let state_name = view.state.name();
+            if self.last_state_name != Some(state_name) {
+                eprintln!("window: state {}", state_name.as_str());
+                self.last_state_name = Some(state_name);
+            }
+            let vlabel = video_label(&view.video);
+            if self.last_video_label.as_deref() != Some(vlabel.as_str()) {
+                eprintln!("window: {vlabel}");
+                self.last_video_label = Some(vlabel);
+            }
+            if let Some(run_id) = view.run_id
+                && self.last_run_id != Some(run_id)
+            {
+                let origin = if view.attached { "attached" } else { "started" };
+                eprintln!("window: run {run_id} ({origin})");
+                self.last_run_id = Some(run_id);
+            }
+            let audio_state = self
+                .audio_output
+                .as_ref()
+                .map_or(OutputState::Off, AudioOutput::state);
+            let audio_name = audio_state.name();
+            if self.last_audio_state != Some(audio_name) {
+                eprintln!("window: audio {audio_name}");
+                if let OutputState::Playing { device, .. } = &audio_state {
+                    eprintln!("window: audio device {device}");
+                }
+                self.last_audio_state = Some(audio_name);
+            }
+            let muted = self.audio_control.muted();
+            if self.last_audio_muted != Some(muted) {
+                let label = if muted { "off" } else { "on" };
+                eprintln!("window: sound {label}");
+                self.last_audio_muted = Some(muted);
+            }
+        }
+        if self.has_frame
+            && self
+                .last_stats_log
+                .is_none_or(|last| now.saturating_duration_since(last) >= interval)
+        {
+            let mut stats = self.stats.view();
+            stats.audio = self.audio_view();
+            eprintln!("{}", stats_line(&stats));
+            self.last_stats_log = Some(now);
+        }
+    }
+
+    fn expire_message(&mut self, now: Instant) {
+        if let Some(message) = &self.message
+            && now.saturating_duration_since(message.shown_at) >= MESSAGE_LIFETIME
+        {
+            self.message = None;
+        }
+    }
+
+    fn set_message(&mut self, text: String, is_error: bool, now: Instant) {
+        self.message = Some(TimedMessage {
+            text,
+            shown_at: now,
+            is_error,
+        });
+    }
+
+    fn draw_token_screen(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading(BASE_TITLE);
+            ui.add_space(8.0);
+            ui.label(TOKEN_STEPS);
+            ui.add_space(12.0);
+
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.token_input)
+                    .password(true)
+                    .desired_width(360.0),
+            );
+            let enter_pressed =
+                response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            let clicked = ui
+                .add_enabled(!self.token_busy, egui::Button::new("Check and save"))
+                .clicked();
+            if (clicked || enter_pressed) && !self.token_busy {
+                let raw = std::mem::take(&mut self.token_input);
+                match token_text(&raw) {
+                    Ok(secret) => {
+                        self.token_busy = true;
+                        self.token_error = None;
+                        self.controller.login(
+                            secret,
+                            Arc::clone(&self.token_store),
+                            self.account_options.clone(),
+                        );
+                    }
+                    Err(err) => {
+                        self.token_error = Some(err);
+                    }
+                }
+            }
+            if let Some(error) = &self.token_error {
+                ui.add_space(8.0);
+                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+            }
+        });
+    }
+
+    fn draw_devices_screen(&mut self, ui: &mut egui::Ui) {
+        let mut click: Option<DeviceClick> = None;
+        let mut refresh = false;
+        let mut open_new = false;
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Devices");
+                if ui
+                    .add_enabled(!self.devices_loading, egui::Button::new("Refresh"))
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if ui.button("New device").clicked() {
+                    open_new = true;
+                }
+            });
+            ui.separator();
+
+            if let Some(error) = &self.devices_error {
+                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+                ui.add_space(4.0);
+            }
+            if let Some(message) = &self.message {
+                let color = if message.is_error {
+                    egui::Color32::from_rgb(220, 80, 80)
+                } else {
+                    egui::Color32::LIGHT_GREEN
+                };
+                ui.colored_label(color, &message.text);
+                ui.add_space(4.0);
+            }
+
+            if self.devices_loading && self.devices.is_empty() {
+                ui.label("Wait for the device list.");
+                return;
+            }
+            if self.devices.is_empty() {
+                ui.label("No devices.");
+                return;
+            }
+
+            let rows = device_rows(&self.devices);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("rv-devices-grid")
+                    .striped(true)
+                    .spacing([16.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.strong("Name");
+                        ui.strong("Type");
+                        ui.strong("Status");
+                        ui.strong("Firmware");
+                        ui.strong("Run");
+                        ui.strong("Action");
+                        ui.end_row();
+
+                        for (device, row) in self.devices.iter().zip(rows) {
+                            ui.label(&row.name);
+                            ui.label(&row.device_type);
+                            ui.label(&row.status);
+                            ui.label(&row.firmware);
+                            ui.label(&row.run);
+                            match row.action {
+                                RowAction::Start => {
+                                    if ui.button("Start").clicked() {
+                                        click = Some(DeviceClick::Start(device.clone()));
+                                    }
+                                }
+                                RowAction::Attach => {
+                                    if ui.button("Attach").clicked() {
+                                        click = Some(DeviceClick::Attach(device.clone()));
+                                    }
+                                }
+                                RowAction::AttachWithApproval => {
+                                    if ui.button("Attach").clicked() {
+                                        click =
+                                            Some(DeviceClick::AttachWithApproval(device.clone()));
+                                    }
+                                }
+                                RowAction::None => {
+                                    ui.label("-");
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        });
+
+        if refresh {
+            self.devices_loading = true;
+            self.controller.load_devices();
+        }
+        if open_new {
+            self.dialog = Some(Dialog::NewDevice {
+                name: String::new(),
+                kind: String::from("stb"),
+                error: None,
+                busy: false,
+            });
+        }
+        if let Some(action) = click {
+            match action {
+                DeviceClick::Start(device) => {
+                    self.controller.load_start_choices(&device);
+                    self.dialog = Some(Dialog::Start {
+                        device,
+                        choices: None,
+                        form: start_form(self.account_options.default_max_runtime),
+                        error: None,
+                    });
+                }
+                DeviceClick::Attach(device) => {
+                    let options = build_session_options(
+                        &self.defaults,
+                        device.id.to_string(),
+                        OpenMode::AttachOnly,
+                        self.defaults.start.clone(),
+                        false,
+                    );
+                    self.begin_open(options);
+                }
+                DeviceClick::AttachWithApproval(device) => {
+                    let options = build_session_options(
+                        &self.defaults,
+                        device.id.to_string(),
+                        OpenMode::AttachOnly,
+                        self.defaults.start.clone(),
+                        false,
+                    );
+                    self.dialog = Some(Dialog::Approval {
+                        device,
+                        options: Box::new(options),
+                        from_initial_open: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn draw_viewer_screen(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        view: Option<&SessionView>,
+        now: Instant,
+    ) -> Option<RemoteButton> {
+        let is_end = view.is_some_and(|item| item.state.is_end());
+        let mut go_devices = false;
+        let mut pointer_button: Option<RemoteButton> = None;
+        let mut panel_action: Option<PanelAction> = None;
+
+        egui::Panel::bottom("rv-status-bar")
+            .resizable(false)
+            .exact_size(STATUS_HEIGHT)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let text = view.map_or_else(
+                        || String::from("The session opens."),
+                        |item| status_line(item, self.facts.as_ref()),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_leave = is_end || view.is_none();
+                        if ui
+                            .add_enabled(can_leave, egui::Button::new("Devices"))
+                            .clicked()
+                        {
+                            go_devices = true;
+                        }
+                        let remote_label = format!("Remote: {}", self.panel_side.as_str());
+                        if ui.button(remote_label).clicked() {
+                            self.panel_side = self.panel_side.next();
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(text).truncate());
+                        });
+                    });
+                });
+            });
+
+        if self.panel_side != PanelSide::Hidden {
+            let panel = match self.panel_side {
+                PanelSide::Left => egui::Panel::left("rv-remote-panel"),
+                PanelSide::Right => egui::Panel::right("rv-remote-panel"),
+                PanelSide::Hidden => unreachable!(),
+            };
+            let enabled = view.is_some() && !is_end;
+            panel
+                .resizable(false)
+                .exact_size(PANEL_WIDTH)
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.add_space(4.0);
+                        let mac = cfg!(target_os = "macos");
+                        for row in PANEL_ROWS {
+                            let count = row.len() as f32;
+                            let spacing = ui.spacing().item_spacing.x;
+                            let width = ((ui.available_width() - spacing * (count - 1.0)) / count)
+                                .max(24.0);
+                            ui.horizontal(|ui| {
+                                for &button in *row {
+                                    let response = ui
+                                        .add_sized([width, 28.0], egui::Button::new(button.label()))
+                                        .on_hover_text(button.hint(mac));
+                                    if response.is_pointer_button_down_on() {
+                                        pointer_button = Some(button);
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        let audio_state = self
+                            .audio_output
+                            .as_ref()
+                            .map_or(OutputState::Off, AudioOutput::state);
+                        let muted = self.audio_control.muted();
+                        let row = sound_row(&audio_state, muted);
+                        let mut volume = self.audio_control.volume();
+                        ui.add_enabled_ui(row.enabled, |ui| {
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 28.0],
+                                    egui::Button::new(row.label).selected(!muted),
+                                )
+                                .on_hover_text(&row.hint)
+                                .on_disabled_hover_text(&row.hint)
+                                .clicked()
+                            {
+                                self.audio_control.toggle_muted();
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add(egui::Slider::new(&mut volume, 0..=100).suffix(" %"))
+                                .on_hover_text(&row.hint)
+                                .on_disabled_hover_text(&row.hint)
+                                .changed()
+                            {
+                                self.audio_control.set_volume(volume);
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        for &action in PANEL_ACTIONS {
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 28.0],
+                                    egui::Button::new(panel_action_label(action)),
+                                )
+                                .clicked()
+                            {
+                                panel_action = Some(action);
+                            }
+                        }
+                    });
+                });
+        }
+
+        let mut dropped_zip: Option<PathBuf> = None;
+        let mut bad_drop = false;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
+            .show(ui, |ui| {
+                if let Some(view) = view
+                    && let Some(warning) = runtime_warning(view)
+                {
+                    if self
+                        .dismissed_warning
+                        .as_deref()
+                        .is_some_and(|old| old != warning.as_str())
+                    {
+                        self.dismissed_warning = None;
+                    }
+                    if self.dismissed_warning.is_none() {
+                        egui::Frame::NONE
+                            .fill(egui::Color32::from_rgb(204, 153, 0))
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.button("Hide").clicked() {
+                                                self.dismissed_warning = Some(warning.clone());
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.colored_label(
+                                                        egui::Color32::BLACK,
+                                                        &warning,
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+                    }
+                }
+
+                if let Some(message) = &self.message {
+                    let fill = if message.is_error {
+                        egui::Color32::from_rgb(130, 30, 30)
+                    } else {
+                        egui::Color32::from_rgb(40, 40, 40)
+                    };
+                    egui::Frame::NONE
+                        .fill(fill)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.colored_label(egui::Color32::WHITE, &message.text);
+                        });
+                }
+
+                let rect = ui.available_rect_before_wrap();
+                let _ = ui.allocate_rect(rect, egui::Sense::hover());
+
+                if let Some(view) = view {
+                    if let Some(area_text) = video_area_text(view, self.has_frame) {
+                        let extra = if is_end {
+                            self.close_summary.as_deref()
+                        } else {
+                            None
+                        };
+                        draw_centered_message(
+                            ui,
+                            rect,
+                            &area_text.title,
+                            &area_text.detail,
+                            extra,
+                            Some(HELP_TEXT),
+                        );
+                    } else if let Some(texture_id) = self.video.id() {
+                        let [width, height] = self.video.size();
+                        let target = fit_aspect(rect, width, height);
+                        egui::Image::new((texture_id, target.size())).paint_at(ui, target);
+                    }
+                } else {
+                    draw_centered_message(ui, rect, "The session opens.", "", None, None);
+                }
+
+                if view.is_some() && !is_end {
+                    let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+                    if hovering {
+                        ui.painter()
+                            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(180));
+                        draw_centered_message(
+                            ui,
+                            rect,
+                            "Drop the .zip file to install it",
+                            "",
+                            None,
+                            None,
+                        );
+                    }
+                    let (has_drop, zip_path) = ctx.input(|i| {
+                        let has_drop = !i.raw.dropped_files.is_empty();
+                        let zip_path =
+                            first_zip_path(i.raw.dropped_files.iter().map(|file| file.path()));
+                        (has_drop, zip_path)
+                    });
+                    if has_drop {
+                        match zip_path {
+                            Some(path) => dropped_zip = Some(path),
+                            None => bad_drop = true,
+                        }
+                    }
+                }
+            });
+
+        if go_devices {
+            self.stop_feeder();
+            self.has_frame = false;
+            self.devices_loaded = false;
+            self.screen = Screen::Devices;
+        }
+        if let Some(action) = panel_action
+            && let Some(view) = view
+        {
+            match action {
+                PanelAction::Sideload => {
+                    self.dialog = Some(Dialog::Sideload {
+                        path: String::new(),
+                        error: None,
+                    });
+                }
+                PanelAction::Snapshot => {
+                    self.dialog = Some(Dialog::Snapshot {
+                        device_id: view.device_id,
+                        name: String::new(),
+                        error: None,
+                    });
+                }
+                PanelAction::Still => {
+                    if let Some(session) = self.session.clone() {
+                        self.controller.still(session, self.still_dir.clone());
+                    }
+                }
+                PanelAction::Stop => {
+                    self.dialog = Some(Dialog::StopConfirm {
+                        run_id: view.run_id,
+                    });
+                }
+            }
+        }
+        if let Some(path) = dropped_zip {
+            self.start_sideload_install(path, now);
+        } else if bad_drop {
+            self.set_message(String::from("drop a .zip file to sideload"), true, now);
+        }
+
+        pointer_button
+    }
+
+    fn start_sideload_install(&mut self, path: PathBuf, now: Instant) {
+        let Some(password) = self.dev_password.clone() else {
+            self.set_message(String::from(NO_DEV_PASSWORD_MESSAGE), true, now);
+            return;
+        };
+        if let Some(session) = self.session.clone() {
+            self.controller.sideload_install(session, path, password);
+        }
+    }
+
+    fn draw_dialog(&mut self, ctx: &egui::Context) {
+        let mut event: Option<DialogEvent> = None;
+        let default_start = self.defaults.start.clone();
+
+        match self.dialog.as_mut() {
+            Some(Dialog::NewDevice {
+                name,
+                kind,
+                error,
+                busy,
+            }) => {
+                egui::Modal::new(egui::Id::unique("rv-new-device-dialog")).show(ctx, |ui| {
+                    ui.heading("New device");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Type:");
+                        ui.radio_value(kind, String::from("stb"), "stb");
+                        ui.radio_value(kind, String::from("tv"), "tv");
+                    });
+                    if let Some(text) = error.as_deref() {
+                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!*busy, egui::Button::new("Create"))
+                            .clicked()
+                        {
+                            event = Some(DialogEvent::CreateDevice {
+                                name: name.clone(),
+                                kind: kind.clone(),
+                            });
+                        }
+                        if ui.button("Cancel").clicked() {
+                            event = Some(DialogEvent::Close { to_devices: false });
+                        }
+                    });
+                });
+            }
+            Some(Dialog::Start {
+                device,
+                choices,
+                form,
+                error,
+            }) => {
+                egui::Modal::new(egui::Id::unique("rv-start-dialog")).show(ctx, |ui| {
+                    ui.heading(format!("Start {}", device.name));
+                    ui.add_space(8.0);
+                    match choices.as_ref() {
+                        None => {
+                            if let Some(text) = error.as_deref() {
+                                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                            } else {
+                                ui.label("Wait for the snapshots and firmware.");
+                            }
+                            ui.add_space(8.0);
+                            if ui.button("Cancel").clicked() {
+                                event = Some(DialogEvent::Close { to_devices: false });
+                            }
+                        }
+                        Some(loaded) => {
+                            if form.snapshot >= loaded.snapshots.len() {
+                                form.snapshot = 0;
+                            }
+                            if form.firmware >= loaded.firmware.len() {
+                                form.firmware = 0;
+                            }
+                            let selected_snapshot = loaded
+                                .snapshots
+                                .get(form.snapshot)
+                                .map_or("", |item| item.label.as_str());
+                            egui::ComboBox::from_label("Snapshot")
+                                .selected_text(selected_snapshot)
+                                .show_ui(ui, |ui| {
+                                    for (index, item) in loaded.snapshots.iter().enumerate() {
+                                        ui.selectable_value(&mut form.snapshot, index, &item.label);
+                                    }
+                                });
+                            let selected_firmware = loaded
+                                .firmware
+                                .get(form.firmware)
+                                .map_or("", |item| item.label.as_str());
+                            egui::ComboBox::from_label("Firmware")
+                                .selected_text(selected_firmware)
+                                .show_ui(ui, |ui| {
+                                    for (index, item) in loaded.firmware.iter().enumerate() {
+                                        ui.selectable_value(&mut form.firmware, index, &item.label);
+                                    }
+                                });
+                            ui.horizontal(|ui| {
+                                ui.label("Max runtime:");
+                                ui.text_edit_singleline(&mut form.max_runtime);
+                            });
+                            if let Some(text) = error.as_deref() {
+                                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Start").clicked() {
+                                    match start_options(form, loaded, &default_start) {
+                                        Ok(start) => {
+                                            let options = build_session_options(
+                                                &self.defaults,
+                                                device.id.to_string(),
+                                                OpenMode::Auto,
+                                                start,
+                                                false,
+                                            );
+                                            event = Some(DialogEvent::Open(Box::new(options)));
+                                        }
+                                        Err(msg) => {
+                                            *error = Some(msg);
+                                        }
+                                    }
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    event = Some(DialogEvent::Close { to_devices: false });
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+            Some(Dialog::Approval {
+                device,
+                options,
+                from_initial_open,
+            }) => {
+                egui::Modal::new(egui::Id::unique("rv-approval-dialog")).show(ctx, |ui| {
+                    ui.heading("Attach to run");
+                    ui.add_space(8.0);
+                    ui.label(approval_question(device));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Attach").clicked() {
+                            let mut approved = options.as_ref().clone();
+                            approved.allow_foreign = true;
+                            event = Some(DialogEvent::Open(Box::new(approved)));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            event = Some(DialogEvent::Close {
+                                to_devices: *from_initial_open,
+                            });
+                        }
+                    });
+                });
+            }
+            Some(Dialog::Sideload { path, error }) => {
+                egui::Modal::new(egui::Id::unique("rv-sideload-dialog")).show(ctx, |ui| {
+                    ui.heading("Sideload");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Archive path:");
+                        ui.text_edit_singleline(path);
+                    });
+                    if let Some(text) = error.as_deref() {
+                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Install").clicked() {
+                            let trimmed = path.trim();
+                            if trimmed.is_empty() {
+                                *error = Some(String::from("Enter a .zip file path first."));
+                            } else if self.dev_password.is_none() {
+                                *error = Some(String::from(NO_DEV_PASSWORD_MESSAGE));
+                            } else {
+                                event = Some(DialogEvent::SideloadInstall(PathBuf::from(trimmed)));
+                            }
+                        }
+                        if ui.button("Remove").clicked() {
+                            if self.dev_password.is_none() {
+                                *error = Some(String::from(NO_DEV_PASSWORD_MESSAGE));
+                            } else {
+                                event = Some(DialogEvent::SideloadRemove);
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            event = Some(DialogEvent::Close { to_devices: false });
+                        }
+                    });
+                });
+            }
+            Some(Dialog::Snapshot {
+                device_id,
+                name,
+                error,
+            }) => {
+                egui::Modal::new(egui::Id::unique("rv-snapshot-dialog")).show(ctx, |ui| {
+                    ui.heading("Snapshot");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(name);
+                    });
+                    if let Some(text) = error.as_deref() {
+                        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), text);
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            let trimmed = name.trim();
+                            if trimmed.is_empty() {
+                                *error = Some(String::from("Enter a snapshot name first."));
+                            } else {
+                                event = Some(DialogEvent::Snapshot {
+                                    device_id: *device_id,
+                                    name: trimmed.to_owned(),
+                                });
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            event = Some(DialogEvent::Close { to_devices: false });
+                        }
+                    });
+                });
+            }
+            Some(Dialog::StopConfirm { run_id }) => {
+                egui::Modal::new(egui::Id::unique("rv-stop-dialog")).show(ctx, |ui| {
+                    ui.heading("Stop device");
+                    ui.add_space(8.0);
+                    let question = match run_id {
+                        Some(id) => {
+                            format!("Stop the device? Run {id} ends, and the cost stops.")
+                        }
+                        None => String::from("Stop the device? The run ends, and the cost stops."),
+                    };
+                    ui.label(question);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Stop").clicked() {
+                            event = Some(DialogEvent::StopSession);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            event = Some(DialogEvent::Close { to_devices: false });
+                        }
+                    });
+                });
+            }
+            None => {}
+        }
+
+        if let Some(event) = event {
+            match event {
+                DialogEvent::Close { to_devices } => {
+                    self.dialog = None;
+                    if to_devices {
+                        self.screen = Screen::Devices;
+                    }
+                }
+                DialogEvent::Open(options) => {
+                    self.dialog = None;
+                    self.begin_open(*options);
+                }
+                DialogEvent::CreateDevice { name, kind } => {
+                    match new_device_request(&name, &kind) {
+                        Ok(request) => {
+                            if let Some(Dialog::NewDevice { error, busy, .. }) = &mut self.dialog {
+                                *error = None;
+                                *busy = true;
+                            }
+                            self.controller.create_device(request);
+                        }
+                        Err(msg) => {
+                            if let Some(Dialog::NewDevice { error, .. }) = &mut self.dialog {
+                                *error = Some(msg);
+                            }
+                        }
+                    }
+                }
+                DialogEvent::SideloadInstall(path) => {
+                    self.dialog = None;
+                    if let (Some(session), Some(password)) =
+                        (self.session.clone(), self.dev_password.clone())
+                    {
+                        self.controller.sideload_install(session, path, password);
+                    }
+                }
+                DialogEvent::SideloadRemove => {
+                    self.dialog = None;
+                    if let (Some(session), Some(password)) =
+                        (self.session.clone(), self.dev_password.clone())
+                    {
+                        self.controller.sideload_delete(session, password);
+                    }
+                }
+                DialogEvent::Snapshot { device_id, name } => {
+                    self.dialog = None;
+                    self.controller.snapshot(device_id, name);
+                }
+                DialogEvent::StopSession => {
+                    self.dialog = None;
+                    if let Some(session) = self.session.clone() {
+                        self.controller.stop(session);
+                    }
+                }
+            }
+        }
+    }
+
+    fn process_viewer_input(
+        &mut self,
+        ctx: &egui::Context,
+        view: Option<&SessionView>,
+        pointer_button: Option<RemoteButton>,
+        now: Instant,
+    ) {
+        if self.screen != Screen::Viewer {
+            return;
+        }
+        let is_end = view.is_some_and(|item| item.state.is_end());
+        if is_end {
+            if !self.was_end_state {
+                self.translator.reset();
+                self.tracker.reset();
+                self.was_end_state = true;
+            }
+        } else if view.is_some() {
+            self.was_end_state = false;
+            let keyboard_free = self.dialog.is_none() && !ctx.egui_wants_keyboard_input();
+            let events = ctx.input(|i| i.events.clone());
+            let mut commands = self.translator.translate(&events, keyboard_free);
+            let active_button = self.script_button.or(pointer_button);
+            commands.extend(self.tracker.update(active_button));
+            if let Some(input) = self.input.as_ref() {
+                for command in commands {
+                    input.send(command);
+                }
+            }
+        }
+
+        if let Some(errors) = self.input.as_ref().map(InputHandle::take_errors) {
+            for err in errors {
+                self.set_message(err, true, now);
+            }
+        }
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context, view: Option<&SessionView>) {
+        let device_name = if self.screen == Screen::Viewer {
+            self.facts
+                .as_ref()
+                .map(|facts| facts.name.as_str())
+                .filter(|name| !name.is_empty())
+                .or_else(|| view.map(|item| item.device_name.as_str()))
+        } else {
+            None
+        };
+        let title = window_title(device_name);
+        if self.last_title != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+    }
+
+    fn publish_outcome(&mut self, now: Instant, include_stats: bool) {
+        let update_stats = include_stats
+            || self
+                .last_stats_publish
+                .is_none_or(|last| now.saturating_duration_since(last) >= STATS_PUBLISH_INTERVAL);
+        let mut guard = self.outcome.lock().unwrap_or_else(|err| err.into_inner());
+        guard.session = self.session.clone();
+        guard.script = self.script.as_ref().map(ScriptRunner::report);
+        if update_stats {
+            let mut stats = self.stats.view();
+            stats.audio = self.audio_view();
+            guard.stats = stats;
+            self.last_stats_publish = Some(now);
+        }
+    }
+}
+
+impl eframe::App for RvApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if !self.script_events.is_empty() {
+            raw_input.events.append(&mut self.script_events);
+        }
+        if let Some(focused) = self.script_focus.take() {
+            raw_input.focused = focused;
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let now = Instant::now();
+
+        if self.cancel.is_cancelled() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        self.record_adapter(frame);
+        self.drain_messages(now);
+        self.start_pending_work();
+
+        let view = self.session.as_ref().map(Session::status);
+
+        self.poll_script(&ctx, now, view.as_ref());
+        self.upload_pending_frame(frame, now);
+        self.log_stats_and_events(now, view.as_ref());
+        self.expire_message(now);
+
+        let pointer_button = match self.screen {
+            Screen::Token => {
+                self.draw_token_screen(ui);
+                None
+            }
+            Screen::Devices => {
+                self.draw_devices_screen(ui);
+                None
+            }
+            Screen::Viewer => self.draw_viewer_screen(ui, &ctx, view.as_ref(), now),
+        };
+        self.draw_dialog(&ctx);
+
+        self.process_viewer_input(&ctx, view.as_ref(), pointer_button, now);
+        self.update_title(&ctx, view.as_ref());
+        self.publish_outcome(now, false);
+
+        ctx.request_repaint_after(REPAINT_INTERVAL);
+    }
+
+    fn on_exit(&mut self) {
+        self.stop_feeder();
+        self.publish_outcome(Instant::now(), true);
+    }
+}
+
+fn draw_centered_message(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    title: &str,
+    detail: &str,
+    extra: Option<&str>,
+    help: Option<&str>,
+) {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+            ui.add_space((rect.height() * 0.35).max(16.0));
+            ui.colored_label(
+                egui::Color32::WHITE,
+                egui::RichText::new(title).size(22.0).strong(),
+            );
+            if !detail.is_empty() {
+                ui.add_space(6.0);
+                ui.colored_label(egui::Color32::LIGHT_GRAY, detail);
+            }
+            if let Some(extra) = extra {
+                ui.add_space(6.0);
+                ui.colored_label(egui::Color32::LIGHT_GRAY, extra);
+            }
+            if let Some(help) = help {
+                ui.add_space(16.0);
+                ui.colored_label(egui::Color32::GRAY, help);
+            }
+        });
+    });
+}
+
+fn color_image_to_rgba(image: &egui::ColorImage) -> RgbaImage {
+    let [width, height] = image.resolution();
+    let pixels = image.pixels();
+    let mut data = Vec::with_capacity(pixels.len().saturating_mul(4));
+    for color in pixels {
+        data.extend_from_slice(&[color.r(), color.g(), color.b(), color.a()]);
+    }
+    RgbaImage {
+        width: u32::try_from(width).unwrap_or(0),
+        height: u32::try_from(height).unwrap_or(0),
+        data,
+    }
+}
+
+fn first_zip_path<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathBuf> {
+    paths
+        .into_iter()
+        .find(|path| {
+            path.extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        })
+        .map(Path::to_path_buf)
+}
+
+fn window_title(device_name: Option<&str>) -> String {
+    match device_name.filter(|name| !name.is_empty()) {
+        Some(name) => format!("{BASE_TITLE} - {name}"),
+        None => String::from(BASE_TITLE),
+    }
+}
+
+fn sideload_message(view: &SideloadView) -> String {
+    match view.outcome {
+        SideloadResult::Installed => String::from("Installed the developer app."),
+        SideloadResult::Identical => String::from("The developer app is identical."),
+        SideloadResult::Deleted => String::from("Removed the developer app."),
+    }
+}
+
+fn panel_action_label(action: PanelAction) -> &'static str {
+    match action {
+        PanelAction::Sideload => "Sideload",
+        PanelAction::Snapshot => "Snapshot",
+        PanelAction::Still => "Still",
+        PanelAction::Stop => "Stop",
+    }
+}
+
+fn build_session_options(
+    defaults: &SessionOptions,
+    device: String,
+    mode: OpenMode,
+    start: StartOptions,
+    allow_foreign: bool,
+) -> SessionOptions {
+    SessionOptions {
+        device,
+        mode,
+        start,
+        allow_foreign,
+        keep_running: defaults.keep_running,
+        idle_stop: defaults.idle_stop,
+        video: defaults.video,
+        first_actions: FirstActions::default(),
+        log_sources: defaults.log_sources.clone(),
+        log_capacity: defaults.log_capacity,
+        timers: defaults.timers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use eframe::egui::{Color32, ColorImage};
+
+    use super::{color_image_to_rgba, first_zip_path, window_title};
+
+    #[test]
+    fn color_image_to_rgba_copies_channels_in_order() {
+        let pixels = vec![
+            Color32::from_rgba_premultiplied(1, 2, 3, 4),
+            Color32::from_rgba_premultiplied(10, 20, 30, 255),
+        ];
+        let image = ColorImage::new([2, 1], pixels);
+        let rgba = color_image_to_rgba(&image);
+        assert_eq!(rgba.width, 2);
+        assert_eq!(rgba.height, 1);
+        assert_eq!(rgba.data, vec![1, 2, 3, 4, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn first_zip_path_picks_first_zip_any_case() {
+        let paths = [
+            Path::new("/tmp/readme.txt"),
+            Path::new("/tmp/app.ZIP"),
+            Path::new("/tmp/second.zip"),
+        ];
+        assert_eq!(first_zip_path(paths), Some(PathBuf::from("/tmp/app.ZIP")));
+
+        let no_zip = [Path::new("/tmp/a.txt"), Path::new("/tmp/b")];
+        assert_eq!(first_zip_path(no_zip), None);
+    }
+
+    #[test]
+    fn window_title_includes_non_empty_device_name() {
+        assert_eq!(window_title(None), "Roku Vision");
+        assert_eq!(window_title(Some("")), "Roku Vision");
+        assert_eq!(
+            window_title(Some("test-device")),
+            "Roku Vision - test-device"
+        );
+    }
+}

@@ -1,0 +1,39 @@
+{
+  "video_records": 1948,
+  "audio_records": 747,
+  "duration_ms": 14930,
+  "video_payload_bytes": 1865538,
+  "units": 450,
+  "keyframes": 15,
+  "keyframes_with_parameter_sets": 15,
+  "nal_types": {
+    "1": 1740,
+    "5": 60,
+    "7": 30,
+    "8": 30,
+    "9": 450
+  },
+  "frames_per_second": 30.07353536313608,
+  "keyframe_interval_units": {
+    "min": 30,
+    "median": 30,
+    "max": 30
+  },
+  "keyframe_interval_ms": {
+    "min": 996,
+    "median": 1000,
+    "max": 1000
+  },
+  "sps": {
+    "profile_idc": 66,
+    "constraint_flags": 192,
+    "level_idc": 40,
+    "width": 1920,
+    "height": 1080
+  },
+  "audio_payload_bytes": 5942,
+  "video_seq_gaps": 0,
+  "audio_seq_gaps": 0,
+  "dropped_units": 0,
+  "lost_packets": 0
+}
