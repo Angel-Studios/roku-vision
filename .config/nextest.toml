@@ -6,3 +6,10 @@ fail-fast = false
 # The hosted runners are slow and shared. A test with a time limit can fail one time
 # there. nextest marks a test that passes on a second try as FLAKY in the summary.
 retries = 2
+
+[profile.ci.archive]
+# Include the `redact` example binary in the archive. The `rv-testkit` redact tests run it
+# when the build folder is absent on the test host.
+include = [
+    { path = "x86_64-pc-windows-msvc/debug/examples/redact.exe", relative-to = "target", on-missing = "error" },
+]
