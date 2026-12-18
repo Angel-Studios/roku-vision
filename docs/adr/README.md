@@ -12,3 +12,4 @@ the decision of an accepted record.
 - [0001: The base design](0001-base-design.md) (`Accepted`)
 - [0002: The font licenses of the window](0002-window-font-licenses.md) (`Accepted`)
 - [0003: The package script and the window launcher crate](0003-package-script-and-launcher.md) (`Accepted`)
+- [0004: Build the Windows tests on Linux](0004-windows-tests-cross-build.md) (`Proposed`)
