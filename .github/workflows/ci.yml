@@ -193,6 +193,11 @@ jobs:
         shell: bash
 
     steps:
+      # The test binaries embed files from the Linux checkout, which has LF line ends.
+      # Keep the same bytes in this checkout, so the tests compare equal files.
+      - name: Keep the LF line ends
+        run: git config --global core.autocrlf false
+
       # nextest maps the workspace to this checkout.
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
