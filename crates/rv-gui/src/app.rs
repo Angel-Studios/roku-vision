@@ -20,7 +20,7 @@ use crate::controller::{
     Controller, FrameSink, InputHandle, UiMsg, spawn_frame_feeder, spawn_input_worker,
 };
 use crate::icons::{self, Icon};
-use crate::keymap::{InputTranslator, KeyMap};
+use crate::keymap::{InputCommand, InputTranslator, KeyMap};
 use crate::layout::{
     PanelSide, STATUS_HEIGHT, active_area_uv, fit_aspect, inspector_width, is_compact_width,
 };
@@ -770,6 +770,9 @@ impl RvApp {
             self.token_error.as_deref(),
             self.token_busy,
         );
+        if output.edited {
+            self.token_error = None;
+        }
         if output.submit && !self.token_busy {
             let raw = std::mem::take(&mut self.token_input);
             match token_text(&raw) {
@@ -865,17 +868,18 @@ impl RvApp {
         ctx: &egui::Context,
         view: Option<&SessionView>,
         now: Instant,
-    ) -> Option<RemoteButton> {
+    ) -> ViewerButtons {
         let viewport_width = ui.max_rect().width();
         let compact = is_compact_width(viewport_width);
         let is_end = view.is_some_and(|item| item.state.is_end());
         let go_devices = self.draw_viewer_status_bar(ui, view, viewport_width, is_end);
-        let mut pointer_button: Option<RemoteButton> = None;
+        let mut buttons = ViewerButtons::default();
         let mut panel_action: Option<PanelAction> = None;
 
         if self.panel_side != PanelSide::Hidden {
-            let (btn, act) = self.draw_viewer_inspector(ui, view, viewport_width, is_end);
-            pointer_button = btn;
+            let (remote_buttons, act) =
+                self.draw_viewer_inspector(ui, view, viewport_width, is_end);
+            buttons = remote_buttons;
             panel_action = act;
         }
 
@@ -1016,7 +1020,7 @@ impl RvApp {
             self.set_message(String::from("drop a .zip file to sideload"), true, now);
         }
 
-        pointer_button
+        buttons
     }
 
     fn draw_viewer_status_bar(
@@ -1075,7 +1079,7 @@ impl RvApp {
         view: Option<&SessionView>,
         viewport_width: f32,
         is_end: bool,
-    ) -> (Option<RemoteButton>, Option<PanelAction>) {
+    ) -> (ViewerButtons, Option<PanelAction>) {
         let audio_state = self
             .audio_output
             .as_ref()
@@ -1089,7 +1093,13 @@ impl RvApp {
             &audio_state,
             &self.audio_control,
         );
-        (output.pointer_button, output.panel_action)
+        (
+            ViewerButtons {
+                pointer: output.pointer_button,
+                activated: output.activated_button,
+            },
+            output.panel_action,
+        )
     }
 
     fn start_sideload_install(&mut self, path: PathBuf, now: Instant) {
@@ -1190,7 +1200,7 @@ impl RvApp {
         &mut self,
         ctx: &egui::Context,
         view: Option<&SessionView>,
-        pointer_button: Option<RemoteButton>,
+        buttons: ViewerButtons,
         now: Instant,
     ) {
         if self.screen != Screen::Viewer {
@@ -1208,8 +1218,13 @@ impl RvApp {
             let keyboard_free = self.dialog.is_none() && !ctx.egui_wants_keyboard_input();
             let events = ctx.input(|i| i.events.clone());
             let mut commands = self.translator.translate(&events, keyboard_free);
-            let active_button = self.script_button.or(pointer_button);
-            commands.extend(self.tracker.update(active_button));
+            let active_button = self.script_button.or(buttons.pointer);
+            let tracker_commands = self.tracker.update(active_button);
+            let tracker_handled = active_button.is_some() || !tracker_commands.is_empty();
+            commands.extend(tracker_commands);
+            if !tracker_handled && let Some(button) = buttons.activated {
+                commands.push(InputCommand::Press(button.key()));
+            }
             if let Some(input) = self.input.as_ref() {
                 for command in commands {
                     input.send(command);
@@ -1231,14 +1246,14 @@ impl RvApp {
         view: Option<&SessionView>,
         now: Instant,
     ) {
-        let pointer_button = match self.screen {
+        let buttons = match self.screen {
             Screen::Token => {
                 self.draw_token_screen(ui);
-                None
+                ViewerButtons::default()
             }
             Screen::Devices => {
                 self.draw_devices_screen(ui);
-                None
+                ViewerButtons::default()
             }
             Screen::Viewer => self.draw_viewer_screen(ui, ctx, view, now),
         };
@@ -1246,7 +1261,7 @@ impl RvApp {
         self.draw_dialog(ctx);
 
         if viewer_input_allowed(dialog_was_open, self.dialog.is_some()) {
-            self.process_viewer_input(ctx, view, pointer_button, now);
+            self.process_viewer_input(ctx, view, buttons, now);
         } else {
             self.release_viewer_input_for_dialog(view, now);
         }
@@ -2332,6 +2347,7 @@ fn device_state_tone(state: DeviceState) -> theme::StatusTone {
 
 struct TokenScreenOutput {
     submit: bool,
+    edited: bool,
     #[cfg(test)]
     card_rect: egui::Rect,
     #[cfg(test)]
@@ -2350,6 +2366,7 @@ fn draw_token_screen_panel(
     token_busy: bool,
 ) -> TokenScreenOutput {
     let mut submit = false;
+    let mut edited = false;
     #[cfg(test)]
     let mut card_rect = egui::Rect::NOTHING;
     #[cfg(test)]
@@ -2414,12 +2431,8 @@ fn draw_token_screen_panel(
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(side_gap);
 
-                        let card_resp = egui::Frame::NONE
-                            .fill(palette.card_bg)
-                            .stroke(egui::Stroke::new(1.0, palette.hairline_solid))
-                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                        let card_resp = theme::surface_card(ui.ctx())
                             .inner_margin(egui::Margin::same(theme::SPACE_6 as i8))
-                            .shadow(egui::Shadow::NONE)
                             .show(ui, |ui| {
                                 let inner_w = (card_w - theme::SPACE_6 * 2.0 - 2.0).max(160.0);
                                 ui.vertical(|ui| {
@@ -2501,7 +2514,7 @@ fn draw_token_screen_panel(
                                     theme::hairline_separator(ui);
                                     ui.add_space(theme::SPACE_5);
 
-                                    ui.label(
+                                    let token_label = ui.label(
                                         egui::RichText::new("Personal access token")
                                             .font(theme::medium_font(13.0))
                                             .color(palette.text_primary),
@@ -2533,13 +2546,17 @@ fn draw_token_screen_panel(
                                             )
                                         })
                                         .inner;
+                                    let token_field = field.input.labelled_by(token_label.id);
+                                    edited = token_field.changed();
                                     #[cfg(test)]
                                     {
                                         eye_rect = field.toggle.rect;
                                     }
                                     let enter_pressed = !token_busy
-                                        && field.input.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        && token_field.lost_focus()
+                                        && ui.input(|i| {
+                                            i.key_pressed(egui::Key::Enter) && !i.modifiers.any()
+                                        });
 
                                     ui.add_space(theme::SPACE_2);
                                     ui.add(
@@ -2610,6 +2627,7 @@ fn draw_token_screen_panel(
 
     TokenScreenOutput {
         submit,
+        edited,
         #[cfg(test)]
         card_rect,
         #[cfg(test)]
@@ -3079,12 +3097,8 @@ fn draw_devices_screen_panel(
 
                     let rows = device_rows(devices);
                     let avail_h = ui.available_height().max(88.0);
-                    let card_resp = egui::Frame::NONE
-                        .fill(palette.card_bg)
-                        .stroke(egui::Stroke::new(1.0, palette.hairline_solid))
-                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                    let card_resp = theme::surface_card(ui.ctx())
                         .inner_margin(egui::Margin::same(1))
-                        .shadow(egui::Shadow::NONE)
                         .show(ui, |ui| {
                             let scroll_max_h = (avail_h - 2.0).max(88.0);
                             let cell_pad_x = if compact { 6_i8 } else { 16_i8 };
@@ -3712,6 +3726,13 @@ fn draw_viewer_hud_overlays_in(
             egui::vec2(text_w, text_h),
         );
         painter.galley(text_rect.min, text_galley, palette.hud_warning_fg);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+            ui.set_clip_rect(clip);
+            let resp = ui.allocate_rect(text_rect, egui::Sense::hover());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), warning)
+            });
+        });
 
         let hide_slot = egui::Rect::from_min_size(
             egui::pos2(
@@ -3784,6 +3805,14 @@ fn draw_viewer_hud_overlays_in(
             toast_rect.center().y - text_h * 0.5,
         );
         painter.galley(text_pos, toast_galley, text_color);
+        let toast_text_rect = egui::Rect::from_min_size(text_pos, egui::vec2(text_w, text_h));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(toast_text_rect), |ui| {
+            ui.set_clip_rect(clip);
+            let resp = ui.allocate_rect(toast_text_rect, egui::Sense::hover());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text)
+            });
+        });
 
         #[cfg(test)]
         {
@@ -4334,8 +4363,22 @@ fn panel_action_label(action: PanelAction) -> &'static str {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct ViewerButtons {
+    pointer: Option<RemoteButton>,
+    activated: Option<RemoteButton>,
+}
+
+struct RemoteKeyResult {
+    pointer_down: bool,
+    activated: bool,
+    #[cfg(test)]
+    rect: egui::Rect,
+}
+
 struct InspectorOutput {
     pointer_button: Option<RemoteButton>,
+    activated_button: Option<RemoteButton>,
     panel_action: Option<PanelAction>,
     #[cfg(test)]
     panel_rect: egui::Rect,
@@ -4362,6 +4405,7 @@ fn draw_viewer_inspector_panel(
     audio_control: &AudioControl,
 ) -> InspectorOutput {
     let mut pointer_button: Option<RemoteButton> = None;
+    let mut activated_button: Option<RemoteButton> = None;
     let mut panel_action: Option<PanelAction> = None;
     #[cfg(test)]
     let mut up_rect = egui::Rect::NOTHING;
@@ -4456,8 +4500,11 @@ fn draw_viewer_inspector_panel(
                                         Some((Icon::Power, 15.0)),
                                         mac,
                                     );
-                                    if power.0 {
+                                    if power.pointer_down {
                                         pointer_button = Some(RemoteButton::Power);
+                                    }
+                                    if power.activated {
+                                        activated_button = Some(RemoteButton::Power);
                                     }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -4474,8 +4521,11 @@ fn draw_viewer_inspector_panel(
                                                 Some((Icon::Home, 15.0)),
                                                 mac,
                                             );
-                                            if home.0 {
+                                            if home.pointer_down {
                                                 pointer_button = Some(RemoteButton::Home);
+                                            }
+                                            if home.activated {
+                                                activated_button = Some(RemoteButton::Home);
                                             }
                                             let back_w = if compact { 68.0 } else { 76.0 };
                                             let back = draw_remote_key(
@@ -4489,8 +4539,11 @@ fn draw_viewer_inspector_panel(
                                                 Some((Icon::Back, 14.0)),
                                                 mac,
                                             );
-                                            if back.0 {
+                                            if back.pointer_down {
                                                 pointer_button = Some(RemoteButton::Back);
+                                            }
+                                            if back.activated {
+                                                activated_button = Some(RemoteButton::Back);
                                             }
                                         },
                                     );
@@ -4524,7 +4577,7 @@ fn draw_viewer_inspector_panel(
                                                     egui::vec2(dpad_gap, 0.0);
                                                 ui.horizontal(|ui| {
                                                     ui.add_space(key_size.x + dpad_gap);
-                                                    let (down, _rect) = draw_remote_key(
+                                                    let up = draw_remote_key(
                                                         ui,
                                                         view,
                                                         RemoteButton::Up,
@@ -4537,15 +4590,18 @@ fn draw_viewer_inspector_panel(
                                                     );
                                                     #[cfg(test)]
                                                     {
-                                                        up_rect = _rect;
+                                                        up_rect = up.rect;
                                                     }
-                                                    if down {
+                                                    if up.pointer_down {
                                                         pointer_button = Some(RemoteButton::Up);
+                                                    }
+                                                    if up.activated {
+                                                        activated_button = Some(RemoteButton::Up);
                                                     }
                                                 });
                                                 ui.add_space(dpad_gap);
                                                 ui.horizontal(|ui| {
-                                                    if draw_remote_key(
+                                                    let left = draw_remote_key(
                                                         ui,
                                                         view,
                                                         RemoteButton::Left,
@@ -4555,12 +4611,14 @@ fn draw_viewer_inspector_panel(
                                                         key_size,
                                                         Some((Icon::Left, 15.0)),
                                                         mac,
-                                                    )
-                                                    .0
-                                                    {
+                                                    );
+                                                    if left.pointer_down {
                                                         pointer_button = Some(RemoteButton::Left);
                                                     }
-                                                    if draw_remote_key(
+                                                    if left.activated {
+                                                        activated_button = Some(RemoteButton::Left);
+                                                    }
+                                                    let select = draw_remote_key(
                                                         ui,
                                                         view,
                                                         RemoteButton::Select,
@@ -4570,12 +4628,15 @@ fn draw_viewer_inspector_panel(
                                                         key_size,
                                                         None,
                                                         mac,
-                                                    )
-                                                    .0
-                                                    {
+                                                    );
+                                                    if select.pointer_down {
                                                         pointer_button = Some(RemoteButton::Select);
                                                     }
-                                                    if draw_remote_key(
+                                                    if select.activated {
+                                                        activated_button =
+                                                            Some(RemoteButton::Select);
+                                                    }
+                                                    let right = draw_remote_key(
                                                         ui,
                                                         view,
                                                         RemoteButton::Right,
@@ -4585,16 +4646,19 @@ fn draw_viewer_inspector_panel(
                                                         key_size,
                                                         Some((Icon::Right, 15.0)),
                                                         mac,
-                                                    )
-                                                    .0
-                                                    {
+                                                    );
+                                                    if right.pointer_down {
                                                         pointer_button = Some(RemoteButton::Right);
+                                                    }
+                                                    if right.activated {
+                                                        activated_button =
+                                                            Some(RemoteButton::Right);
                                                     }
                                                 });
                                                 ui.add_space(dpad_gap);
                                                 ui.horizontal(|ui| {
                                                     ui.add_space(key_size.x + dpad_gap);
-                                                    if draw_remote_key(
+                                                    let down = draw_remote_key(
                                                         ui,
                                                         view,
                                                         RemoteButton::Down,
@@ -4604,10 +4668,12 @@ fn draw_viewer_inspector_panel(
                                                         key_size,
                                                         Some((Icon::Down, 15.0)),
                                                         mac,
-                                                    )
-                                                    .0
-                                                    {
+                                                    );
+                                                    if down.pointer_down {
                                                         pointer_button = Some(RemoteButton::Down);
+                                                    }
+                                                    if down.activated {
+                                                        activated_button = Some(RemoteButton::Down);
                                                     }
                                                 });
                                             });
@@ -4619,7 +4685,7 @@ fn draw_viewer_inspector_panel(
 
                                 // Replay / Info, media transport, and volume rows.
                                 let row_h = if compact { 28.0 } else { 30.0 };
-                                if let Some(btn) = draw_remote_icon_row(
+                                let row1 = draw_remote_icon_row(
                                     ui,
                                     view,
                                     &[RemoteButton::InstantReplay, RemoteButton::Info],
@@ -4627,11 +4693,15 @@ fn draw_viewer_inspector_panel(
                                     row_h,
                                     15.0,
                                     mac,
-                                ) {
+                                );
+                                if let Some(btn) = row1.pointer {
                                     pointer_button = Some(btn);
                                 }
+                                if let Some(btn) = row1.activated {
+                                    activated_button = Some(btn);
+                                }
                                 ui.add_space(theme::SPACE_2);
-                                if let Some(btn) = draw_remote_icon_row(
+                                let row2 = draw_remote_icon_row(
                                     ui,
                                     view,
                                     &[RemoteButton::Rev, RemoteButton::Play, RemoteButton::Fwd],
@@ -4639,11 +4709,15 @@ fn draw_viewer_inspector_panel(
                                     row_h,
                                     14.0,
                                     mac,
-                                ) {
+                                );
+                                if let Some(btn) = row2.pointer {
                                     pointer_button = Some(btn);
                                 }
+                                if let Some(btn) = row2.activated {
+                                    activated_button = Some(btn);
+                                }
                                 ui.add_space(theme::SPACE_2);
-                                if let Some(btn) = draw_remote_icon_row(
+                                let row3 = draw_remote_icon_row(
                                     ui,
                                     view,
                                     &[
@@ -4655,15 +4729,19 @@ fn draw_viewer_inspector_panel(
                                     row_h,
                                     15.0,
                                     mac,
-                                ) {
+                                );
+                                if let Some(btn) = row3.pointer {
                                     pointer_button = Some(btn);
+                                }
+                                if let Some(btn) = row3.activated {
+                                    activated_button = Some(btn);
                                 }
 
                                 // WINDOW AUDIO section.
                                 ui.add_space(theme::SPACE_4);
                                 theme::hairline_separator(ui);
                                 ui.add_space(theme::SPACE_4);
-                                theme::section_header(ui, "WINDOW AUDIO");
+                                let audio_header = theme::section_header(ui, "WINDOW AUDIO");
                                 ui.add_space(theme::SPACE_2);
 
                                 let muted = audio_control.muted();
@@ -4686,6 +4764,7 @@ fn draw_viewer_inspector_panel(
                                         ui.spacing_mut().item_spacing.x = theme::SPACE_2;
                                         ui.spacing_mut().slider_width = slider_w;
                                         let slider = theme::volume_slider(ui, &mut volume, 0..=100)
+                                            .labelled_by(audio_header.id)
                                             .on_hover_text(&row.hint)
                                             .on_disabled_hover_text(&row.hint);
                                         if slider.changed() {
@@ -4830,6 +4909,7 @@ fn draw_viewer_inspector_panel(
 
     InspectorOutput {
         pointer_button,
+        activated_button,
         panel_action,
         #[cfg(test)]
         panel_rect: _panel_resp.response.rect,
@@ -4857,7 +4937,7 @@ fn draw_remote_key(
     size: egui::Vec2,
     icon: Option<(Icon, f32)>,
     mac: bool,
-) -> (bool, egui::Rect) {
+) -> RemoteKeyResult {
     let held = view.is_some_and(|item| {
         let name = button.key_name();
         item.held_keys.iter().any(|held_key| held_key == name)
@@ -4877,10 +4957,14 @@ fn draw_remote_key(
     )
     .on_hover_text(&hint)
     .on_disabled_hover_text(hint);
-    (
-        ui.is_enabled() && response.is_pointer_button_down_on(),
-        response.rect,
-    )
+    let enabled = ui.is_enabled();
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    RemoteKeyResult {
+        pointer_down: enabled && response.is_pointer_button_down_on() && primary_down,
+        activated: enabled && response.clicked(),
+        #[cfg(test)]
+        rect: response.rect,
+    }
 }
 
 fn draw_remote_icon_row(
@@ -4891,15 +4975,15 @@ fn draw_remote_icon_row(
     height: f32,
     icon_size: f32,
     mac: bool,
-) -> Option<RemoteButton> {
+) -> ViewerButtons {
     if buttons.is_empty() {
-        return None;
+        return ViewerButtons::default();
     }
     let gap = theme::SPACE_2;
     let count = buttons.len();
     let total_gap = gap * (count.saturating_sub(1) as f32);
     let col_w = ((row_width - total_gap) / count as f32).floor().max(24.0);
-    let mut pressed = None;
+    let mut result = ViewerButtons::default();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         for (index, &button) in buttons.iter().enumerate() {
@@ -4908,7 +4992,7 @@ fn draw_remote_icon_row(
             } else {
                 col_w
             };
-            if draw_remote_key(
+            let key = draw_remote_key(
                 ui,
                 view,
                 button,
@@ -4918,14 +5002,16 @@ fn draw_remote_icon_row(
                 egui::vec2(width, height),
                 Some((Icon::from_remote_button(button), icon_size)),
                 mac,
-            )
-            .0
-            {
-                pressed = Some(button);
+            );
+            if key.pointer_down {
+                result.pointer = Some(button);
+            }
+            if key.activated {
+                result.activated = Some(button);
             }
         }
     });
-    pressed
+    result
 }
 
 fn build_session_options(
