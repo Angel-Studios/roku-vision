@@ -124,7 +124,6 @@ fn fallback_chain(primary: &[&str], fallbacks: &[String]) -> Vec<String> {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::Path;
 
     use eframe::egui::epaint::text::MissingGlyphPolicy;
     use eframe::egui::{self, Color32, FontFamily, FontId, RawInput};
@@ -211,7 +210,7 @@ mod tests {
             );
         }
 
-        let ofl_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/OFL.txt");
+        let ofl_path = rv_testkit::workspace_root().join("crates/rv-gui/assets/fonts/OFL.txt");
         let ofl_text = fs::read_to_string(&ofl_path).expect("OFL.txt must exist and read as UTF-8");
         assert!(ofl_text.contains("The Geist Project Authors"));
         assert!(ofl_text.contains("SIL OPEN FONT LICENSE Version 1.1"));
