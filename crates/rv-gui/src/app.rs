@@ -8168,3 +8168,6 @@ mod tests {
         assert!(app.translator.held().is_empty());
     }
 }
+
+#[cfg(test)]
+mod kittest_tests;

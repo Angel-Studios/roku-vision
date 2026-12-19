@@ -15,6 +15,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 tokio = { version = "=1.54.2", features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
+egui_kittest = { version = "=0.38.1", default-features = false, features = ["eframe"] }
 rv-testkit = { path = "../rv-testkit" }
 serde_json = "=1.0.157"
 tempfile = "=3.27.0"
