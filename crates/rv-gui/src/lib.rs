@@ -64,6 +64,9 @@ pub struct GuiInputs {
     pub on_session: Option<SessionHook>,
     /// The window closes when this token is cancelled (a signal).
     pub cancel: CancellationToken,
+    /// The record of the opens of the device windows. Keep a clone to close each session
+    /// that no window took.
+    pub opens: PendingOpens,
 }
 
 impl fmt::Debug for GuiInputs {
@@ -79,6 +82,7 @@ impl fmt::Debug for GuiInputs {
             .field("still_dir", &self.still_dir)
             .field("on_session", &presence_label(self.on_session.is_some()))
             .field("cancel", &self.cancel)
+            .field("opens", &self.opens)
             .finish()
     }
 }
@@ -125,31 +129,35 @@ pub struct GuiOutcome {
     /// come next. The caller closes each session. A session that closed before returns the
     /// same close result again.
     pub sessions: Vec<Session>,
-    /// The opens that did not end before the exit. Call [`PendingOpens::finish`] and close
-    /// each session that it returns.
-    pub opens: PendingOpens,
     /// Collected frame and adapter stats for the window run.
     pub stats: WindowStatsView,
     /// Report of the window script, when a script ran.
     pub script: Option<ScriptReport>,
 }
 
-/// The opens of a device window that can end after the window closes.
+/// The record of the opens of the device windows.
 ///
-/// No device window takes the session of such an open. Thus the caller closes it.
-#[derive(Default)]
+/// An open can end after its device window closes, or after the exit. No device window
+/// takes the session of such an open. Thus the caller keeps a clone of this record, and
+/// closes each session that [`PendingOpens::take`] returns.
+#[derive(Clone, Default)]
 pub struct PendingOpens(pub(crate) Arc<controller::OpenRegistry>);
 
 impl PendingOpens {
-    /// Return the count of opens that did not end.
+    /// Return the count of opens in progress.
     pub fn pending(&self) -> usize {
         self.0.pending()
     }
 
-    /// Wait for each open to end. Return each session that no device window took, in the
-    /// sequence of the opens.
-    pub async fn finish(self) -> Vec<Session> {
-        self.0.finish().await
+    /// Wait until no open is in progress. This wait has no time limit.
+    pub async fn wait(&self) {
+        self.0.wait().await;
+    }
+
+    /// Remove and return each session that no device window took, in the sequence of the
+    /// opens.
+    pub fn take(&self) -> Vec<Session> {
+        self.0.take()
     }
 }
 
@@ -260,6 +268,7 @@ mod tests {
             still_dir: PathBuf::from("."),
             on_session: None,
             cancel: CancellationToken::new(),
+            opens: crate::PendingOpens::default(),
         };
         let text = format!("{inputs:?}");
         assert!(!text.contains("super-secret-token"));

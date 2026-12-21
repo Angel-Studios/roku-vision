@@ -59,6 +59,7 @@ fn test_inputs(
         still_dir: PathBuf::from("."),
         on_session: None,
         cancel: CancellationToken::new(),
+        opens: crate::PendingOpens::default(),
     }
 }
 
@@ -1197,6 +1198,7 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
         still_dir: dir.path().to_path_buf(),
         on_session: None,
         cancel: CancellationToken::new(),
+        opens: crate::PendingOpens::default(),
     };
 
     let mut harness = Harness::builder()
@@ -1701,6 +1703,7 @@ fn standin_inputs(rt: &tokio::runtime::Runtime, standin: &RceStandIn, dir: &Temp
         still_dir: dir.path().to_path_buf(),
         on_session: None,
         cancel: CancellationToken::new(),
+        opens: crate::PendingOpens::default(),
     }
 }
 

@@ -15,7 +15,7 @@ use rv_engine::{
 };
 
 use crate::audio::{AudioControl, OutputState, sound_row};
-use crate::controller::{Controller, OpenRegistry, UiMsg, WindowTag};
+use crate::controller::{Controller, UiMsg, WindowTag};
 use crate::icons::{self, Icon};
 use crate::layout::{PanelSide, STATUS_HEIGHT, active_area_uv, inspector_width, is_compact_width};
 use crate::panel::{PanelAction, RemoteButton};
@@ -73,8 +73,6 @@ pub(crate) struct OutcomeSlot {
     pub(crate) closed: Vec<Session>,
     /// The sessions of the device windows that are open.
     pub(crate) open: Vec<Session>,
-    /// The opens of the controller, for the sessions that no window took before the exit.
-    pub(crate) opens: Option<Arc<OpenRegistry>>,
     pub(crate) stats: WindowStatsView,
     pub(crate) script: Option<ScriptReport>,
 }
@@ -86,7 +84,6 @@ impl OutcomeSlot {
         GuiOutcome {
             session: self.session.take(),
             sessions,
-            opens: crate::PendingOpens(self.opens.take().unwrap_or_default()),
             stats: std::mem::take(&mut self.stats),
             script: self.script.take(),
         }
@@ -275,7 +272,7 @@ impl RvApp {
         let screen = first_screen(has_account);
         let has_open = inputs.open.is_some();
         let (controller, rx) = Controller::new(inputs.runtime.clone(), account, notify);
-        outcome.lock().unwrap_or_else(|err| err.into_inner()).opens = Some(controller.opens());
+        let controller = controller.with_opens(Arc::clone(&inputs.opens.0));
         let token_store: Arc<dyn TokenStore> = Arc::from(inputs.token_store);
 
         Self {
@@ -7801,6 +7798,7 @@ mod tests {
             still_dir: PathBuf::from("."),
             on_session: None,
             cancel: CancellationToken::new(),
+            opens: crate::PendingOpens::default(),
         };
         let outcome = Arc::new(Mutex::new(super::OutcomeSlot::default()));
         let mut app = super::RvApp::build(&ctx, inputs, WindowOptions::default(), outcome);

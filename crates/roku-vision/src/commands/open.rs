@@ -20,7 +20,7 @@ use rv_gui::layout::{PanelSide, parse_position, parse_window_size};
 use rv_gui::script::{Script, ScriptReport, parse_script};
 use rv_gui::stats::{WindowStatsView, stats_line};
 use rv_gui::status::{close_may_stop_run, close_text};
-use rv_gui::{GuiInputs, WindowOptions};
+use rv_gui::{GuiInputs, PendingOpens, WindowOptions};
 use serde::Serialize;
 
 use crate::cli::{GlobalArgs, parse_duration};
@@ -198,10 +198,14 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
 
     let cancel = CancellationToken::new();
     let session_slot = SessionSlot::default();
+    let opens = PendingOpens::default();
     let signal_task = spawn_signal_task(
         runtime.handle(),
         cancel.clone(),
-        session_slot.clone(),
+        SignalSessions {
+            slot: session_slot.clone(),
+            opens: opens.clone(),
+        },
         Arc::clone(&hosts),
         output.is_json(),
     );
@@ -226,6 +230,7 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
         still_dir,
         on_session: Some(on_session),
         cancel,
+        opens: opens.clone(),
     };
     let window = WindowOptions {
         size: args.window,
@@ -247,14 +252,11 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
 
     // An open that did not end before the exit gives a session that no window took.
     let mut sessions = outcome.sessions;
-    let pending = outcome.opens.pending();
-    if pending > 0 && !output.is_json() {
-        let _ = writeln!(
-            io::stderr(),
-            "Waiting for {pending} device open(s) to end ..."
-        );
+    for late in runtime.block_on(late_sessions(&opens, output.is_json())) {
+        if !sessions.iter().any(|session| session.same_as(&late)) {
+            sessions.push(late);
+        }
     }
-    sessions.extend(runtime.block_on(outcome.opens.finish()));
 
     if !output.is_json() {
         for session in &sessions {
@@ -352,7 +354,7 @@ const SIGNAL_EXIT_CODE: i32 = 130;
 fn spawn_signal_task(
     runtime: &tokio::runtime::Handle,
     cancel: CancellationToken,
-    session_slot: SessionSlot,
+    signal_sessions: SignalSessions,
     hosts: Arc<WindowHosts>,
     json: bool,
 ) -> tokio::task::JoinHandle<()> {
@@ -360,11 +362,18 @@ fn spawn_signal_task(
         wait_for_signal().await;
         cancel.cancel();
         tokio::time::sleep(SIGNAL_CLOSE_LIMIT).await;
-        let sessions = std::mem::take(
-            &mut *session_slot
+        let late = late_sessions(&signal_sessions.opens, json).await;
+        let mut sessions = std::mem::take(
+            &mut *signal_sessions
+                .slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        for session in late {
+            if !sessions.iter().any(|known| known.same_as(&session)) {
+                sessions.push(session);
+            }
+        }
         if !sessions.is_empty() {
             let _ = writeln!(
                 io::stderr(),
@@ -387,6 +396,46 @@ fn spawn_signal_task(
 
 /// Each session of the window in the sequence of the open, for the close after a signal.
 type SessionSlot = Arc<std::sync::Mutex<Vec<Session>>>;
+
+/// The sessions that the signal task closes: the sessions of the device windows, and the
+/// sessions of the opens that no window took.
+struct SignalSessions {
+    slot: SessionSlot,
+    opens: PendingOpens,
+}
+
+/// The maximum time that `open` waits for the opens in progress at exit.
+///
+/// An open can wait 90 seconds for the start of its run.
+const OPEN_WAIT_LIMIT: Duration = Duration::from_secs(120);
+
+/// Wait for each open in progress, and return each session that no device window took.
+///
+/// The wait ends after [`OPEN_WAIT_LIMIT`] or at a signal. Then the program cannot close the
+/// session of an open that did not end, and it writes a warning.
+async fn late_sessions(opens: &PendingOpens, json: bool) -> Vec<Session> {
+    let pending = opens.pending();
+    if pending > 0 {
+        if !json {
+            let _ = writeln!(
+                io::stderr(),
+                "Waiting for {pending} device open(s) to end. Press Ctrl+C to stop the wait."
+            );
+        }
+        tokio::select! {
+            _ = tokio::time::timeout(OPEN_WAIT_LIMIT, opens.wait()) => {}
+            () = wait_for_signal() => {}
+        }
+        let left = opens.pending();
+        if left > 0 {
+            let _ = writeln!(
+                io::stderr(),
+                "{left} device open(s) did not end. The program cannot close their sessions."
+            );
+        }
+    }
+    opens.take()
+}
 
 /// The close options of `open`: the stop rules of section 3.9.
 const DEFAULT_CLOSE: CloseOptions = CloseOptions {

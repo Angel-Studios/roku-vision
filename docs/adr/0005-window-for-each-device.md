@@ -107,6 +107,13 @@ Then `RvApp` closes that session at once with the stop rules of section 3.9.
 - A device window that closes sends its session to the controller. The controller closes
   the session and sends the close result to the Devices window.
 - A signal closes each session that is open, as `open` does in 0.1.0 for one session.
+- Each controller result holds a window tag: the device ID and the ID of the open. Only
+  the window with that tag gets the result. Thus the result of an old open of a device
+  does not go to a new window of the same device.
+- An open can end after the exit. The controller keeps each session until a window takes
+  it. At exit and after a signal, `open` waits for each open in progress, for a maximum of
+  120 seconds. Then it closes each session that no window took. A second signal stops
+  the wait.
 
 ### The local API
 

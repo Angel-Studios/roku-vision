@@ -98,30 +98,62 @@ impl UiMsg {
     }
 }
 
-/// The opens of the controller: the task of each open, and each session that no device
-/// window took.
+/// The opens of the device windows: the count of opens in progress, and each session that
+/// no device window took.
 #[derive(Default)]
 pub(crate) struct OpenRegistry {
-    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    active: Mutex<usize>,
+    ended: tokio::sync::Notify,
     unclaimed: Mutex<Vec<(u64, Session)>>,
 }
 
+/// One open in progress. The drop ends the open in its [`OpenRegistry`], also after a
+/// panic or an abort of the open task.
+pub(crate) struct ActiveOpen(Arc<OpenRegistry>);
+
+impl Drop for ActiveOpen {
+    fn drop(&mut self) {
+        let mut active = lock(&self.0.active);
+        *active = active.saturating_sub(1);
+        drop(active);
+        self.0.ended.notify_waiters();
+    }
+}
+
 impl OpenRegistry {
-    /// Return the count of opens that did not end.
-    pub(crate) fn pending(&self) -> usize {
-        lock(&self.tasks)
-            .iter()
-            .filter(|task| !task.is_finished())
-            .count()
+    /// Record the start of an open. The open ends when the returned value drops.
+    pub(crate) fn start(self: &Arc<Self>) -> ActiveOpen {
+        *lock(&self.active) += 1;
+        ActiveOpen(Arc::clone(self))
     }
 
-    /// Wait for each open to end. Then return each session that no device window took, in
-    /// the sequence of the opens.
-    pub(crate) async fn finish(&self) -> Vec<Session> {
-        let tasks = std::mem::take(&mut *lock(&self.tasks));
-        for task in tasks {
-            let _ = task.await;
+    /// Return the count of opens in progress.
+    pub(crate) fn pending(&self) -> usize {
+        *lock(&self.active)
+    }
+
+    /// Record that a device window took the session of the open `open_id`.
+    pub(crate) fn claim(&self, open_id: u64) {
+        lock(&self.unclaimed).retain(|(id, _)| *id != open_id);
+    }
+
+    /// Wait until no open is in progress.
+    pub(crate) async fn wait(&self) {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            // Register before the check, so that no end of an open goes unseen.
+            ended.as_mut().enable();
+            if self.pending() == 0 {
+                return;
+            }
+            ended.await;
         }
+    }
+
+    /// Remove and return each session that no device window took, in the sequence of the
+    /// opens.
+    pub(crate) fn take(&self) -> Vec<Session> {
         let mut unclaimed = std::mem::take(&mut *lock(&self.unclaimed));
         unclaimed.sort_by_key(|(open_id, _)| *open_id);
         unclaimed.into_iter().map(|(_, session)| session).collect()
@@ -267,14 +299,21 @@ impl Controller {
         });
     }
 
+    /// Use `opens` in place of the record of opens of this controller.
+    pub(crate) fn with_opens(mut self, opens: Arc<OpenRegistry>) -> Self {
+        self.opens = opens;
+        self
+    }
+
     /// Return the opens of this controller.
+    #[cfg(test)]
     pub(crate) fn opens(&self) -> Arc<OpenRegistry> {
         Arc::clone(&self.opens)
     }
 
     /// Record that a device window took the session of the open `open_id`.
     pub(crate) fn claim(&self, open_id: u64) {
-        lock(&self.opens.unclaimed).retain(|(id, _)| *id != open_id);
+        self.opens.claim(open_id);
     }
 
     /// Open a session for the device window `tag`.
@@ -287,7 +326,9 @@ impl Controller {
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         let opens = Arc::clone(&self.opens);
-        let task = self.runtime.spawn(async move {
+        let active = opens.start();
+        self.runtime.spawn(async move {
+            let _active = active;
             let (result, facts) = match account {
                 Some(account) => match Session::open(Arc::clone(&account), options).await {
                     Ok(session) => {
@@ -306,7 +347,6 @@ impl Controller {
             };
             send_msg(&tx, &notify, UiMsg::Opened { tag, result, facts });
         });
-        lock(&self.opens.tasks).push(task);
     }
 
     /// Render a PNG still from `session`.
@@ -710,6 +750,29 @@ mod tests {
     const DEV_PASSWORD: &str = "made-up-dev-password";
     const FOREIGN_USER_ID: &str = "00000000-0000-4000-8000-000000000099";
 
+    #[tokio::test]
+    async fn open_registry_wait_ends_when_the_last_open_ends() {
+        let opens = Arc::new(OpenRegistry::default());
+        opens.wait().await;
+        let first = opens.start();
+        let second = opens.start();
+        assert_eq!(opens.pending(), 2);
+
+        let waiter = tokio::spawn({
+            let opens = Arc::clone(&opens);
+            async move { opens.wait().await }
+        });
+        drop(first);
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        drop(second);
+        timeout(TEST_LIMIT, waiter)
+            .await
+            .expect("wait ends")
+            .expect("wait task");
+        assert_eq!(opens.pending(), 0);
+    }
+
     /// The tag of the first device window of `device_id`.
     fn window_tag(device_id: i64) -> WindowTag {
         WindowTag {
@@ -826,15 +889,16 @@ mod tests {
 
             // No window took the session yet, so the registry gives it for the exit.
             let opens = controller.opens();
-            let unclaimed = opens.finish().await;
+            opens.wait().await;
+            assert_eq!(opens.pending(), 0);
+            let unclaimed = opens.take();
             assert_eq!(unclaimed.len(), 1);
             assert!(unclaimed[0].same_as(&session));
-            assert_eq!(opens.pending(), 0);
 
             // After a claim, the registry gives no session.
             lock(&opens.unclaimed).push((1, session.clone()));
             controller.claim(1);
-            assert!(opens.finish().await.is_empty());
+            assert!(opens.take().is_empty());
             assert!(notify_count.load(Ordering::Acquire) >= 1);
             assert_eq!(session.status().device_id, id);
             let facts = facts.expect("device facts present");
