@@ -1,46 +1,41 @@
 //! `eframe::App` implementation for the Roku Vision window.
 
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use rv_engine::frame::{Rect as FrameRect, RgbaImage, encode_png};
+use rv_engine::frame::RgbaImage;
 use rv_engine::{
-    Account, AccountOptions, AudioSlot, CancellationToken, DeviceState, DeviceView, FirstActions,
-    NewDevice, OpenMode, Secret, Session, SessionOptions, SessionState, SessionView,
-    SideloadResult, SideloadView, StartOptions, StateName, TokenStore,
+    Account, AccountOptions, CancellationToken, DeviceState, DeviceView, FirstActions, NewDevice,
+    OpenMode, Secret, Session, SessionOptions, SessionState, SessionView, SideloadResult,
+    SideloadView, StartOptions, TokenStore,
 };
 
-use crate::audio::{AudioControl, AudioOutput, OutputState, sound_row};
-use crate::controller::{
-    Controller, FrameSink, InputHandle, UiMsg, spawn_frame_feeder, spawn_input_worker,
-};
+use crate::audio::{AudioControl, OutputState, sound_row};
+use crate::controller::{Controller, UiMsg};
 use crate::icons::{self, Icon};
-use crate::keymap::{InputCommand, InputTranslator, KeyMap};
-use crate::layout::{
-    PanelSide, STATUS_HEIGHT, active_area_uv, fit_aspect, inspector_width, is_compact_width,
-};
-use crate::panel::{ButtonTracker, PanelAction, RemoteButton};
+use crate::layout::{PanelSide, STATUS_HEIGHT, active_area_uv, inspector_width, is_compact_width};
+use crate::panel::{PanelAction, RemoteButton};
 use crate::screens::{
     RowAction, Screen, StartChoices, StartForm, approval_question, device_rows, device_summary,
     first_screen, needs_approval, new_device_request, screen_after_login, start_form,
     start_options, token_step_lines, token_text,
 };
-use crate::script::{ScriptAction, ScriptInputs, ScriptReport, ScriptRunner};
-use crate::stats::{
-    AdapterView, AudioStatsView, BufferStatsView, WindowStats, WindowStatsView, stats_line,
-};
+use crate::script::ScriptReport;
+use crate::stats::{AdapterView, WindowStatsView};
 use crate::status::{
-    DeviceFacts, HELP_TEXT, close_text, format_clock, format_cost, runtime_warning, state_label,
-    status_line, video_area_text, video_label, video_shows_spinner,
+    DeviceFacts, HELP_TEXT, close_text, format_clock, format_cost, state_label, status_line,
+    video_label,
 };
 use crate::theme;
-use crate::video::VideoTexture;
 use crate::{GuiInputs, GuiOutcome, SessionHook, WindowOptions};
+
+mod device_window;
+
+use self::device_window::{DeviceWindow, DeviceWindowOptions, WindowEnv};
 
 pub(crate) const BASE_TITLE: &str = "Roku Vision";
 const MESSAGE_LIFETIME: Duration = Duration::from_secs(10);
@@ -160,39 +155,10 @@ pub(crate) struct RvApp {
     outcome: Arc<Mutex<OutcomeSlot>>,
     last_stats_publish: Option<Instant>,
     screen: Screen,
-    panel_side: PanelSide,
-    /// The side where the remote panel comes back after the user shows it again.
-    shown_side: PanelSide,
     stats_interval: Option<Duration>,
-    last_stats_log: Option<Instant>,
-    stats: WindowStats,
-    frames_presented: u64,
     adapter_read: bool,
-    first_frame_logged: bool,
-    last_state_name: Option<StateName>,
-    last_video_label: Option<String>,
-    last_run_id: Option<i64>,
-    last_audio_state: Option<&'static str>,
-    last_audio_muted: Option<bool>,
-    last_title: String,
-    video: VideoTexture,
-    video_active_area: Option<FrameRect>,
-    has_frame: bool,
-    session: Option<Session>,
-    facts: Option<DeviceFacts>,
-    input: Option<InputHandle>,
-    frame_sink: Option<Arc<FrameSink>>,
-    feeder_cancel: Option<CancellationToken>,
-    audio_control: Arc<AudioControl>,
-    audio_output: Option<AudioOutput>,
-    audio_slot: Option<AudioSlot>,
-    last_audio: AudioStatsView,
-    translator: InputTranslator,
-    tracker: ButtonTracker,
-    was_end_state: bool,
-    close_summary: Option<String>,
-    dismissed_warning: Option<String>,
     message: Option<TimedMessage>,
+    device: DeviceWindow,
     token_input: String,
     token_visible: bool,
     token_error: Option<String>,
@@ -202,12 +168,6 @@ pub(crate) struct RvApp {
     devices_loading: bool,
     devices_error: Option<String>,
     dialog: Option<Dialog>,
-    script: Option<ScriptRunner>,
-    script_failure_logged: bool,
-    script_events: Vec<egui::Event>,
-    script_focus: Option<bool>,
-    script_button: Option<RemoteButton>,
-    script_file_done: Option<Result<(), String>>,
 }
 
 impl RvApp {
@@ -244,8 +204,12 @@ impl RvApp {
         let screen = first_screen(has_account, inputs.open.is_some());
         let (controller, rx) = Controller::new(inputs.runtime.clone(), account, notify);
         let token_store: Arc<dyn TokenStore> = Arc::from(inputs.token_store);
-        let script = window.script.map(ScriptRunner::new);
-        let audio_control = Arc::new(AudioControl::new(window.mute));
+        let device = DeviceWindow::new(DeviceWindowOptions {
+            remote: window.remote,
+            mute: window.mute,
+            stats_interval: window.stats_interval,
+            script: window.script,
+        });
 
         Self {
             runtime: inputs.runtime,
@@ -263,38 +227,10 @@ impl RvApp {
             outcome,
             last_stats_publish: None,
             screen,
-            panel_side: window.remote,
-            shown_side: PanelSide::default(),
             stats_interval: window.stats_interval,
-            last_stats_log: None,
-            stats: WindowStats::default(),
-            frames_presented: 0,
             adapter_read: false,
-            first_frame_logged: false,
-            last_state_name: None,
-            last_video_label: None,
-            last_run_id: None,
-            last_audio_state: None,
-            last_audio_muted: None,
-            last_title: String::from(BASE_TITLE),
-            video: VideoTexture::default(),
-            video_active_area: None,
-            has_frame: false,
-            session: None,
-            facts: None,
-            input: None,
-            frame_sink: None,
-            feeder_cancel: None,
-            audio_control,
-            audio_output: None,
-            audio_slot: None,
-            last_audio: AudioStatsView::default(),
-            translator: InputTranslator::new(KeyMap::default()),
-            tracker: ButtonTracker::default(),
-            was_end_state: false,
-            close_summary: None,
-            dismissed_warning: None,
             message: None,
+            device,
             token_input: String::new(),
             token_visible: false,
             token_error,
@@ -304,12 +240,6 @@ impl RvApp {
             devices_loading: false,
             devices_error: None,
             dialog: None,
-            script,
-            script_failure_logged: false,
-            script_events: Vec::new(),
-            script_focus: None,
-            script_button: None,
-            script_file_done: None,
         }
     }
 
@@ -326,7 +256,7 @@ impl RvApp {
             if self.stats_interval.is_some() {
                 eprintln!("window: adapter {} {}", adapter.backend, adapter.name);
             }
-            self.stats.set_adapter(adapter);
+            self.device.set_adapter(adapter);
             self.adapter_read = true;
         }
     }
@@ -420,31 +350,25 @@ impl RvApp {
                             self.begin_open(options);
                         }
                     }
-                    Err(err) => {
-                        self.set_message(err.message().to_owned(), true, now);
-                        if self.script.is_none() {
-                            self.screen = Screen::Devices;
-                        }
-                    }
+                    Err(err) => self.open_failed(err.message().to_owned(), now),
                 },
                 UiMsg::Opened { result, facts } => match result {
                     Ok(session) => self.attach_session(session, facts, now),
-                    Err(err) => {
-                        self.set_message(err.message().to_owned(), true, now);
-                        if self.session.is_none() && self.script.is_none() {
-                            self.screen = Screen::Devices;
-                        }
-                    }
+                    Err(err) => self.open_failed(err.message().to_owned(), now),
                 },
                 UiMsg::StillSaved(result) => match result {
                     Ok(path) => {
-                        self.set_message(format!("Saved still to {}.", path.display()), false, now);
+                        self.device.set_message(
+                            format!("Saved still to {}.", path.display()),
+                            false,
+                            now,
+                        );
                     }
-                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
                 },
                 UiMsg::Sideload(result) => match result {
-                    Ok(view) => self.set_message(sideload_message(&view), false, now),
-                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                    Ok(view) => self.device.set_message(sideload_message(&view), false, now),
+                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
                 },
                 UiMsg::SnapshotSaved(result) => match result {
                     Ok(view) => {
@@ -456,20 +380,21 @@ impl RvApp {
                                 || format!("snapshot {}", view.id),
                                 |name| format!("snapshot '{name}'"),
                             );
-                        self.set_message(format!("Saved {label}."), false, now);
+                        self.device
+                            .set_message(format!("Saved {label}."), false, now);
                     }
-                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
                 },
                 UiMsg::Closed(result) => match result {
                     Ok(outcome) => {
                         let text = close_text(&outcome);
-                        self.close_summary = Some(text.clone());
-                        self.set_message(text, false, now);
+                        self.device.close_summary = Some(text.clone());
+                        self.device.set_message(text, false, now);
                     }
-                    Err(err) => self.set_message(err.message().to_owned(), true, now),
+                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
                 },
                 UiMsg::ScriptFile(result) => {
-                    self.script_file_done = Some(result);
+                    self.device.script_file_done(result);
                 }
             }
         }
@@ -489,264 +414,36 @@ impl RvApp {
         }
     }
 
+    /// Show the error of an open. Go back to the device list when no session and no
+    /// script hold the viewer.
+    fn open_failed(&mut self, text: String, now: Instant) {
+        if self.device.session().is_none() && !self.device.has_script() {
+            self.screen = Screen::Devices;
+            self.set_message(text, true, now);
+        } else {
+            self.device.set_message(text, true, now);
+        }
+    }
+
     fn begin_open(&mut self, options: SessionOptions) {
-        self.stop_feeder();
-        self.has_frame = false;
-        self.video_active_area = None;
-        self.close_summary = None;
-        self.dismissed_warning = None;
+        self.device.prepare_open();
         self.screen = Screen::Viewer;
         self.controller.open(options);
     }
 
     fn attach_session(&mut self, session: Session, facts: Option<DeviceFacts>, now: Instant) {
-        self.stop_feeder();
         if let (Some(hook), Some(account)) = (self.on_session.as_ref(), self.controller.account()) {
             hook(&session, &account);
         }
-        let input = spawn_input_worker(&self.runtime, session.clone(), self.controller.notify());
-        let sink = Arc::new(FrameSink::new());
-        let feeder_cancel = CancellationToken::new();
-        if let Some(slot) = session.frames() {
-            spawn_frame_feeder(
-                &self.runtime,
-                slot,
-                Arc::clone(&sink),
-                self.controller.notify(),
-                feeder_cancel.clone(),
-            );
-        }
-        self.last_audio = AudioStatsView::default();
-        if let Some(slot) = session.audio() {
-            let output = AudioOutput::start(slot.clone(), Arc::clone(&self.audio_control));
-            self.audio_output = Some(output);
-            self.audio_slot = Some(slot);
-        }
-        self.session = Some(session);
-        self.facts = facts;
-        self.input = Some(input);
-        self.frame_sink = Some(sink);
-        self.feeder_cancel = Some(feeder_cancel);
-        self.has_frame = false;
-        self.video_active_area = None;
-        self.first_frame_logged = false;
-        self.last_stats_log = None;
-        self.last_state_name = None;
-        self.last_video_label = None;
-        self.last_run_id = None;
-        self.last_audio_state = None;
-        self.last_audio_muted = None;
-        self.was_end_state = false;
-        self.close_summary = None;
-        self.dismissed_warning = None;
-        self.translator.reset();
-        self.tracker.reset();
-        self.stats.session_opened(now);
+        let env = WindowEnv {
+            runtime: &self.runtime,
+            controller: &self.controller,
+            defaults: &self.defaults,
+            dev_password: self.dev_password.as_ref(),
+            still_dir: &self.still_dir,
+        };
+        self.device.attach(&env, session, facts, now);
         self.screen = Screen::Viewer;
-    }
-
-    fn audio_view(&self) -> AudioStatsView {
-        let muted = self.audio_control.muted();
-        let volume = self.audio_control.volume();
-        match &self.audio_output {
-            Some(output) => AudioStatsView {
-                output: output.state(),
-                muted,
-                volume,
-                buffer: self
-                    .audio_slot
-                    .as_ref()
-                    .map(|slot| BufferStatsView::from(slot.stats()))
-                    .unwrap_or_default(),
-                out: output.stats(),
-            },
-            None => AudioStatsView {
-                muted,
-                volume,
-                ..self.last_audio.clone()
-            },
-        }
-    }
-
-    fn stop_feeder(&mut self) {
-        if self.audio_output.is_some() || self.audio_slot.is_some() {
-            self.last_audio = self.audio_view();
-            self.audio_output = None;
-            self.audio_slot = None;
-        }
-        if let Some(token) = self.feeder_cancel.take() {
-            token.cancel();
-        }
-        self.frame_sink = None;
-    }
-
-    fn poll_script(&mut self, ctx: &egui::Context, now: Instant, view: Option<&SessionView>) {
-        let Some(runner) = self.script.as_mut() else {
-            return;
-        };
-        let input_pending = self.input.as_ref().map_or(0, InputHandle::pending);
-        let file_done = self.script_file_done.take();
-        let inputs = ScriptInputs {
-            now,
-            view,
-            frames_presented: self.frames_presented,
-            input_pending,
-            file_done,
-        };
-        let actions = runner.poll(&inputs);
-        let report = runner.report();
-        if !self.script_failure_logged
-            && let (Some(line), Some(message)) = (report.failed_line, report.message.as_deref())
-        {
-            eprintln!("script: failed at line {line}: {message}");
-            self.script_failure_logged = true;
-        }
-
-        let mut request_repaint = false;
-        for action in actions {
-            match action {
-                ScriptAction::Events(events) => {
-                    self.script_events.extend(events);
-                    request_repaint = true;
-                }
-                ScriptAction::FocusFlag(flag) => {
-                    self.script_focus = Some(flag);
-                    request_repaint = true;
-                }
-                ScriptAction::ButtonDown(button) => {
-                    self.script_button = Some(button);
-                    request_repaint = true;
-                }
-                ScriptAction::ButtonUp => {
-                    self.script_button = None;
-                    request_repaint = true;
-                }
-                ScriptAction::SaveStill(path) => {
-                    if let Some(session) = self.session.clone() {
-                        self.controller.still_to(session, path);
-                    } else {
-                        self.script_file_done = Some(Err(String::from("no open session")));
-                        request_repaint = true;
-                    }
-                }
-                ScriptAction::WindowShot(path) => {
-                    let tx = self.controller.sender();
-                    let notify = self.controller.notify();
-                    ctx.request_screenshot(move |image| {
-                        let rgba = color_image_to_rgba(&image);
-                        let result = encode_png(&rgba, &[])
-                            .map_err(|err| format!("cannot encode screenshot: {err}"))
-                            .and_then(|bytes| {
-                                fs::write(&path, &bytes).map_err(|err| {
-                                    format!("cannot write {}: {err}", path.display())
-                                })
-                            });
-                        let _ = tx.send(UiMsg::ScriptFile(result));
-                        notify();
-                    });
-                }
-                ScriptAction::Mark(name) => {
-                    eprintln!("script: mark {name}");
-                }
-                ScriptAction::Sound(on) => {
-                    self.audio_control.set_muted(!on);
-                    request_repaint = true;
-                }
-                ScriptAction::Volume(percent) => {
-                    self.audio_control.set_volume(percent);
-                    request_repaint = true;
-                }
-                ScriptAction::Close => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
-        }
-        if request_repaint {
-            ctx.request_repaint();
-        }
-    }
-
-    fn upload_pending_frame(&mut self, frame: &eframe::Frame, now: Instant) {
-        let Some(sink) = self.frame_sink.as_ref() else {
-            return;
-        };
-        let dropped = sink.take_dropped();
-        for _ in 0..dropped {
-            self.stats.frame_dropped();
-        }
-        let Some(pending) = sink.take() else {
-            return;
-        };
-        let Some(render_state) = frame.wgpu_render_state() else {
-            return;
-        };
-        let upload = self.video.upload(render_state, &pending.rgba);
-        self.video_active_area = Some(pending.active_area);
-        self.stats.frame_presented(now, pending.convert, upload);
-        self.frames_presented += 1;
-        let was_empty = !self.has_frame;
-        self.has_frame = true;
-        if was_empty && !self.first_frame_logged {
-            if self.stats_interval.is_some()
-                && let Some(ms) = self.stats.view().first_frame_ms
-            {
-                eprintln!("window: first frame after {ms} ms");
-            }
-            self.first_frame_logged = true;
-        }
-    }
-
-    fn log_stats_and_events(&mut self, now: Instant, view: Option<&SessionView>) {
-        let Some(interval) = self.stats_interval else {
-            return;
-        };
-        if let Some(view) = view {
-            let state_name = view.state.name();
-            if self.last_state_name != Some(state_name) {
-                eprintln!("window: state {}", state_name.as_str());
-                self.last_state_name = Some(state_name);
-            }
-            let vlabel = video_label(&view.video);
-            if self.last_video_label.as_deref() != Some(vlabel.as_str()) {
-                eprintln!("window: {vlabel}");
-                self.last_video_label = Some(vlabel);
-            }
-            if let Some(run_id) = view.run_id
-                && self.last_run_id != Some(run_id)
-            {
-                let origin = if view.attached { "attached" } else { "started" };
-                eprintln!("window: run {run_id} ({origin})");
-                self.last_run_id = Some(run_id);
-            }
-            let audio_state = self
-                .audio_output
-                .as_ref()
-                .map_or(OutputState::Off, AudioOutput::state);
-            let audio_name = audio_state.name();
-            if self.last_audio_state != Some(audio_name) {
-                eprintln!("window: audio {audio_name}");
-                if let OutputState::Playing { device, .. } = &audio_state {
-                    eprintln!("window: audio device {device}");
-                }
-                self.last_audio_state = Some(audio_name);
-            }
-            let muted = self.audio_control.muted();
-            if self.last_audio_muted != Some(muted) {
-                let label = if muted { "off" } else { "on" };
-                eprintln!("window: sound {label}");
-                self.last_audio_muted = Some(muted);
-            }
-        }
-        if self.has_frame
-            && self
-                .last_stats_log
-                .is_none_or(|last| now.saturating_duration_since(last) >= interval)
-        {
-            let mut stats = self.stats.view();
-            stats.audio = self.audio_view();
-            eprintln!("{}", stats_line(&stats));
-            self.last_stats_log = Some(now);
-        }
     }
 
     fn expire_message(&mut self, now: Instant) {
@@ -865,258 +562,7 @@ impl RvApp {
         }
     }
 
-    fn draw_viewer_screen(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        view: Option<&SessionView>,
-        now: Instant,
-    ) -> ViewerButtons {
-        let viewport_width = ui.max_rect().width();
-        let compact = is_compact_width(viewport_width);
-        let is_end = view.is_some_and(|item| item.state.is_end());
-        let go_devices = self.draw_viewer_status_bar(ui, view, viewport_width, is_end);
-        let mut buttons = ViewerButtons::default();
-        let mut panel_action: Option<PanelAction> = None;
-
-        if self.panel_side != PanelSide::Hidden {
-            let (remote_buttons, act) =
-                self.draw_viewer_inspector(ui, view, viewport_width, is_end);
-            buttons = remote_buttons;
-            panel_action = act;
-        }
-
-        let mut dropped_zip: Option<PathBuf> = None;
-        let mut bad_drop = false;
-
-        let palette = theme::palette_for(ctx);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(palette.video_backdrop))
-            .show(ui, |ui| {
-                let rect = ui.available_rect_before_wrap();
-                let _ = ui.allocate_rect(rect, egui::Sense::hover());
-
-                if let Some(view) = view {
-                    if let Some(area_text) = video_area_text(view, self.has_frame) {
-                        let extra = if is_end {
-                            self.close_summary.as_deref()
-                        } else {
-                            None
-                        };
-                        draw_video_placeholder_card(
-                            ui,
-                            rect,
-                            compact,
-                            video_shows_spinner(view, self.has_frame),
-                            &area_text.title,
-                            &area_text.detail,
-                            extra,
-                            Some(HELP_TEXT),
-                        );
-                    } else if let Some(texture_id) = self.video.id() {
-                        let frame_size = self.video.size();
-                        let (uv, [display_w, display_h]) = match self.video_active_area {
-                            Some(active) => active_area_uv(frame_size, active),
-                            None => (
-                                egui::Rect::from_min_max(
-                                    egui::pos2(0.0, 0.0),
-                                    egui::pos2(1.0, 1.0),
-                                ),
-                                frame_size,
-                            ),
-                        };
-                        let stage_pad = if compact {
-                            theme::SPACE_2
-                        } else {
-                            theme::SPACE_3
-                        };
-                        let shrunk = rect.shrink(stage_pad);
-                        let stage = if shrunk.is_positive() { shrunk } else { rect };
-                        let target = fit_aspect(stage, display_w, display_h);
-                        egui::Image::new((texture_id, target.size()))
-                            .uv(uv)
-                            .paint_at(ui, target);
-                        ui.painter().rect_stroke(
-                            target,
-                            egui::CornerRadius::ZERO,
-                            egui::Stroke::new(1.0, palette.video_bezel),
-                            egui::StrokeKind::Outside,
-                        );
-                    }
-                } else {
-                    draw_video_placeholder_card(
-                        ui,
-                        rect,
-                        compact,
-                        true,
-                        "The session opens.",
-                        "",
-                        None,
-                        None,
-                    );
-                }
-
-                // Overlay HUD banners draw above the viewport with no layout shift.
-                self.draw_viewer_hud_overlays(ui, rect, compact, view);
-
-                if view.is_some() && !is_end && self.dialog.is_none() {
-                    let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-                    if hovering {
-                        draw_drop_overlay(ui, rect, compact);
-                    }
-                    let (has_drop, zip_path) = ctx.input(|i| {
-                        let has_drop = !i.raw.dropped_files.is_empty();
-                        let zip_path =
-                            first_zip_path(i.raw.dropped_files.iter().map(|file| file.path()));
-                        (has_drop, zip_path)
-                    });
-                    if has_drop {
-                        match zip_path {
-                            Some(path) => dropped_zip = Some(path),
-                            None => bad_drop = true,
-                        }
-                    }
-                }
-            });
-
-        if go_devices {
-            self.stop_feeder();
-            self.has_frame = false;
-            self.video_active_area = None;
-            self.devices_loaded = false;
-            self.screen = Screen::Devices;
-        }
-        if let Some(action) = panel_action
-            && let Some(view) = view
-        {
-            match action {
-                PanelAction::Sideload => {
-                    self.dialog = Some(Dialog::Sideload {
-                        path: String::new(),
-                        error: None,
-                        needs_focus: true,
-                    });
-                }
-                PanelAction::Snapshot => {
-                    self.dialog = Some(Dialog::Snapshot {
-                        device_id: view.device_id,
-                        name: String::new(),
-                        error: None,
-                        needs_focus: true,
-                    });
-                }
-                PanelAction::Still => {
-                    if let Some(session) = self.session.clone() {
-                        self.controller.still(session, self.still_dir.clone());
-                    }
-                }
-                PanelAction::Stop => {
-                    self.dialog = Some(Dialog::StopConfirm {
-                        run_id: view.run_id,
-                    });
-                }
-            }
-        }
-        if let Some(path) = dropped_zip {
-            self.start_sideload_install(path, now);
-        } else if bad_drop {
-            self.set_message(String::from("drop a .zip file to sideload"), true, now);
-        }
-
-        buttons
-    }
-
-    fn draw_viewer_status_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        view: Option<&SessionView>,
-        viewport_width: f32,
-        is_end: bool,
-    ) -> bool {
-        let output = draw_viewer_status_bar_panel(
-            ui,
-            &mut self.panel_side,
-            &mut self.shown_side,
-            view,
-            self.facts.as_ref(),
-            viewport_width,
-            is_end,
-        );
-        output.go_devices
-    }
-
-    fn draw_viewer_hud_overlays(
-        &mut self,
-        ui: &mut egui::Ui,
-        viewport_rect: egui::Rect,
-        compact: bool,
-        view: Option<&SessionView>,
-    ) {
-        let warning_text = view.and_then(runtime_warning);
-        if let Some(warning) = warning_text.as_deref()
-            && self
-                .dismissed_warning
-                .as_deref()
-                .is_some_and(|old| old != warning)
-        {
-            self.dismissed_warning = None;
-        }
-        let show_warning = warning_text
-            .as_deref()
-            .filter(|_| self.dismissed_warning.is_none());
-        let toast = self
-            .message
-            .as_ref()
-            .map(|msg| (msg.text.as_str(), msg.is_error));
-
-        let output = draw_viewer_hud_overlays_in(ui, viewport_rect, compact, show_warning, toast);
-        if output.dismiss_warning
-            && let Some(warning) = show_warning
-        {
-            self.dismissed_warning = Some(warning.to_owned());
-        }
-    }
-
-    fn draw_viewer_inspector(
-        &mut self,
-        ui: &mut egui::Ui,
-        view: Option<&SessionView>,
-        viewport_width: f32,
-        is_end: bool,
-    ) -> (ViewerButtons, Option<PanelAction>) {
-        let audio_state = self
-            .audio_output
-            .as_ref()
-            .map_or(OutputState::Off, AudioOutput::state);
-        let output = draw_viewer_inspector_panel(
-            ui,
-            self.panel_side,
-            view,
-            viewport_width,
-            is_end,
-            &audio_state,
-            &self.audio_control,
-        );
-        (
-            ViewerButtons {
-                pointer: output.pointer_button,
-                activated: output.activated_button,
-            },
-            output.panel_action,
-        )
-    }
-
-    fn start_sideload_install(&mut self, path: PathBuf, now: Instant) {
-        let Some(password) = self.dev_password.clone() else {
-            self.set_message(String::from(NO_DEV_PASSWORD_MESSAGE), true, now);
-            return;
-        };
-        if let Some(session) = self.session.clone() {
-            self.controller.sideload_install(session, path, password);
-        }
-    }
-
-    fn draw_dialog(&mut self, ctx: &egui::Context) {
+    fn draw_root_dialog(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
@@ -1141,104 +587,12 @@ impl RvApp {
                     }
                     self.controller.create_device(request);
                 }
-                DialogEvent::SideloadInstall(path) => {
+                DialogEvent::SideloadInstall(_)
+                | DialogEvent::SideloadRemove
+                | DialogEvent::Snapshot { .. }
+                | DialogEvent::StopSession => {
                     self.dialog = None;
-                    if let (Some(session), Some(password)) =
-                        (self.session.clone(), self.dev_password.clone())
-                    {
-                        self.controller.sideload_install(session, path, password);
-                    }
                 }
-                DialogEvent::SideloadRemove => {
-                    self.dialog = None;
-                    if let (Some(session), Some(password)) =
-                        (self.session.clone(), self.dev_password.clone())
-                    {
-                        self.controller.sideload_delete(session, password);
-                    }
-                }
-                DialogEvent::Snapshot { device_id, name } => {
-                    self.dialog = None;
-                    self.controller.snapshot(device_id, name);
-                }
-                DialogEvent::StopSession => {
-                    self.dialog = None;
-                    if let Some(session) = self.session.clone() {
-                        self.controller.stop(session);
-                    }
-                }
-            }
-        }
-    }
-
-    fn release_viewer_input_for_dialog(&mut self, view: Option<&SessionView>, now: Instant) {
-        if self.screen != Screen::Viewer {
-            return;
-        }
-        let is_end = view.is_some_and(|item| item.state.is_end());
-        if is_end {
-            if !self.was_end_state {
-                self.translator.reset();
-                self.tracker.reset();
-                self.was_end_state = true;
-            }
-        } else if view.is_some() {
-            self.was_end_state = false;
-            let mut commands = self.translator.translate(&[], false);
-            commands.extend(self.tracker.update(None));
-            if let Some(input) = self.input.as_ref() {
-                for command in commands {
-                    input.send(command);
-                }
-            }
-        }
-
-        if let Some(errors) = self.input.as_ref().map(InputHandle::take_errors) {
-            for err in errors {
-                self.set_message(err, true, now);
-            }
-        }
-    }
-
-    fn process_viewer_input(
-        &mut self,
-        ctx: &egui::Context,
-        view: Option<&SessionView>,
-        buttons: ViewerButtons,
-        now: Instant,
-    ) {
-        if self.screen != Screen::Viewer {
-            return;
-        }
-        let is_end = view.is_some_and(|item| item.state.is_end());
-        if is_end {
-            if !self.was_end_state {
-                self.translator.reset();
-                self.tracker.reset();
-                self.was_end_state = true;
-            }
-        } else if view.is_some() {
-            self.was_end_state = false;
-            let keyboard_free = self.dialog.is_none() && !ctx.egui_wants_keyboard_input();
-            let events = ctx.input(|i| i.events.clone());
-            let mut commands = self.translator.translate(&events, keyboard_free);
-            let active_button = self.script_button.or(buttons.pointer);
-            let tracker_commands = self.tracker.update(active_button);
-            let tracker_handled = active_button.is_some() || !tracker_commands.is_empty();
-            commands.extend(tracker_commands);
-            if !tracker_handled && let Some(button) = buttons.activated {
-                commands.push(InputCommand::Press(button.key()));
-            }
-            if let Some(input) = self.input.as_ref() {
-                for command in commands {
-                    input.send(command);
-                }
-            }
-        }
-
-        if let Some(errors) = self.input.as_ref().map(InputHandle::take_errors) {
-            for err in errors {
-                self.set_message(err, true, now);
             }
         }
     }
@@ -1250,42 +604,26 @@ impl RvApp {
         view: Option<&SessionView>,
         now: Instant,
     ) {
-        let buttons = match self.screen {
-            Screen::Token => {
-                self.draw_token_screen(ui);
-                ViewerButtons::default()
+        match self.screen {
+            Screen::Token => self.draw_token_screen(ui),
+            Screen::Devices => self.draw_devices_screen(ui),
+            Screen::Viewer => {
+                let env = WindowEnv {
+                    runtime: &self.runtime,
+                    controller: &self.controller,
+                    defaults: &self.defaults,
+                    dev_password: self.dev_password.as_ref(),
+                    still_dir: &self.still_dir,
+                };
+                let output = self.device.draw(ui, ctx, &env, view, now);
+                if output.go_devices {
+                    self.device.leave();
+                    self.devices_loaded = false;
+                    self.screen = Screen::Devices;
+                }
             }
-            Screen::Devices => {
-                self.draw_devices_screen(ui);
-                ViewerButtons::default()
-            }
-            Screen::Viewer => self.draw_viewer_screen(ui, ctx, view, now),
-        };
-        let dialog_was_open = self.dialog.is_some();
-        self.draw_dialog(ctx);
-
-        if viewer_input_allowed(dialog_was_open, self.dialog.is_some()) {
-            self.process_viewer_input(ctx, view, buttons, now);
-        } else {
-            self.release_viewer_input_for_dialog(view, now);
         }
-    }
-
-    fn update_title(&mut self, ctx: &egui::Context, view: Option<&SessionView>) {
-        let device_name = if self.screen == Screen::Viewer {
-            self.facts
-                .as_ref()
-                .map(|facts| facts.name.as_str())
-                .filter(|name| !name.is_empty())
-                .or_else(|| view.map(|item| item.device_name.as_str()))
-        } else {
-            None
-        };
-        let title = window_title(device_name);
-        if self.last_title != title {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
-            self.last_title = title;
-        }
+        self.draw_root_dialog(ctx);
     }
 
     fn publish_outcome(&mut self, now: Instant, include_stats: bool) {
@@ -1294,12 +632,10 @@ impl RvApp {
                 .last_stats_publish
                 .is_none_or(|last| now.saturating_duration_since(last) >= STATS_PUBLISH_INTERVAL);
         let mut guard = self.outcome.lock().unwrap_or_else(|err| err.into_inner());
-        guard.session = self.session.clone();
-        guard.script = self.script.as_ref().map(ScriptRunner::report);
+        guard.session = self.device.session().cloned();
+        guard.script = self.device.script_report();
         if update_stats {
-            let mut stats = self.stats.view();
-            stats.audio = self.audio_view();
-            guard.stats = stats;
+            guard.stats = self.device.stats_view();
             self.last_stats_publish = Some(now);
         }
     }
@@ -1307,12 +643,7 @@ impl RvApp {
 
 impl eframe::App for RvApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if !self.script_events.is_empty() {
-            raw_input.events.append(&mut self.script_events);
-        }
-        if let Some(focused) = self.script_focus.take() {
-            raw_input.focused = focused;
-        }
+        self.device.apply_script_input(raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1327,22 +658,25 @@ impl eframe::App for RvApp {
         self.drain_messages(now);
         self.start_pending_work();
 
-        let view = self.session.as_ref().map(Session::status);
+        let view = self.device.view();
 
-        self.poll_script(&ctx, now, view.as_ref());
-        self.upload_pending_frame(frame, now);
-        self.log_stats_and_events(now, view.as_ref());
+        self.device
+            .poll_script(&ctx, &self.controller, now, view.as_ref());
+        self.device.upload_pending_frame(frame, now);
+        self.device.log_stats_and_events(now, view.as_ref());
+        self.device.expire_message(now);
         self.expire_message(now);
 
         self.draw_ui_and_handle_input(ui, &ctx, view.as_ref(), now);
-        self.update_title(&ctx, view.as_ref());
+        self.device
+            .update_title(&ctx, view.as_ref(), self.screen == Screen::Viewer);
         self.publish_outcome(now, false);
 
         ctx.request_repaint_after(REPAINT_INTERVAL);
     }
 
     fn on_exit(&mut self) {
-        self.stop_feeder();
+        self.device.stop_feeder();
         self.publish_outcome(Instant::now(), true);
     }
 }
@@ -8186,10 +7520,10 @@ mod tests {
             },
             Some(&view),
         );
-        assert_eq!(app.translator.held().len(), 1);
+        assert_eq!(app.device.translator.held().len(), 1);
 
         // Open StopConfirm: held ArrowRight releases and a file drop behind the modal stops.
-        app.dialog = Some(super::Dialog::StopConfirm { run_id: Some(12) });
+        app.device.dialog = Some(super::Dialog::StopConfirm { run_id: Some(12) });
         run_app(
             &mut app,
             RawInput {
@@ -8200,11 +7534,11 @@ mod tests {
             Some(&view),
         );
         assert!(
-            app.translator.held().is_empty(),
+            app.device.translator.held().is_empty(),
             "opening a modal must release held viewer keys"
         );
         assert!(
-            app.message.is_none(),
+            app.device.message.is_none(),
             "file drop behind an open modal must not run viewer drop logic"
         );
 
@@ -8224,14 +7558,14 @@ mod tests {
             },
             Some(&view),
         );
-        assert!(app.dialog.is_none());
+        assert!(app.device.dialog.is_none());
         assert!(
-            app.translator.held().is_empty(),
+            app.device.translator.held().is_empty(),
             "Esc closing StopConfirm must not leak Back to viewer input"
         );
 
         // Open Snapshot, submit on Enter, and confirm zero Select leak on close or release.
-        app.dialog = Some(super::Dialog::Snapshot {
+        app.device.dialog = Some(super::Dialog::Snapshot {
             device_id: 5,
             name: String::from("clean-state"),
             error: None,
@@ -8262,9 +7596,12 @@ mod tests {
             },
             Some(&view),
         );
-        assert!(app.dialog.is_none(), "Enter must submit and close Snapshot");
         assert!(
-            app.translator.held().is_empty(),
+            app.device.dialog.is_none(),
+            "Enter must submit and close Snapshot"
+        );
+        assert!(
+            app.device.translator.held().is_empty(),
             "Enter closing Snapshot must not leak Select to viewer input"
         );
         run_app(
@@ -8282,7 +7619,7 @@ mod tests {
             },
             Some(&view),
         );
-        assert!(app.translator.held().is_empty());
+        assert!(app.device.translator.held().is_empty());
     }
 }
 
