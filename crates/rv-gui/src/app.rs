@@ -121,6 +121,13 @@ enum Dialog {
     StopConfirm {
         run_id: Option<i64>,
     },
+    /// Ask before the Devices window closes all device windows.
+    QuitConfirm {
+        /// One line for each device window: the device and what happens to its run.
+        lines: Vec<String>,
+        /// `true` when the close stops at least one run.
+        stops_run: bool,
+    },
 }
 
 enum DeviceClick {
@@ -132,6 +139,7 @@ enum DeviceClick {
 
 enum DialogEvent {
     Close,
+    CloseAll,
     Open {
         device_id: i64,
         device_name: String,
@@ -730,6 +738,10 @@ impl RvApp {
                     }
                     self.controller.create_device(request);
                 }
+                DialogEvent::CloseAll => {
+                    self.dialog = None;
+                    self.close_all_requested = true;
+                }
                 DialogEvent::SideloadInstall(_)
                 | DialogEvent::SideloadRemove
                 | DialogEvent::Snapshot { .. }
@@ -738,6 +750,30 @@ impl RvApp {
                 }
             }
         }
+    }
+
+    /// Ask before a close of the Devices window when device windows are open.
+    ///
+    /// Each other close of the Devices window ends the process.
+    fn check_root_close(&mut self, ctx: &egui::Context) {
+        if self.windows.is_empty()
+            || self.close_all_requested
+            || !ctx.input(|input| input.viewport().close_requested())
+        {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        let mut stops_run = false;
+        let lines = self
+            .windows
+            .iter()
+            .map(|window| {
+                let view = window.view();
+                stops_run |= view.as_ref().is_some_and(run_stops_at_close);
+                quit_line(window.title_name(view.as_ref()), view.as_ref())
+            })
+            .collect();
+        self.dialog = Some(Dialog::QuitConfirm { lines, stops_run });
     }
 
     /// Draw the Devices window: the token screen or the device list, and its dialog.
@@ -843,6 +879,7 @@ impl eframe::App for RvApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        self.check_root_close(&ctx);
         self.draw_devices_window(ui, &ctx);
         self.show_device_windows(&ctx, now);
         self.publish_outcome(false);
@@ -1861,6 +1898,68 @@ fn draw_dialog_modal(
                         event = Some(DialogEvent::Close);
                     } else if stop_clicked {
                         event = Some(DialogEvent::StopSession);
+                    }
+                },
+            );
+            if event.is_none() && !modal.any_popup_open && modal.should_close() {
+                event = Some(DialogEvent::Close);
+            }
+            modal.inner.1
+        }
+        Dialog::QuitConfirm { lines, stops_run } => {
+            let stops_run = *stops_run;
+            let modal = show_dialog_modal(
+                ctx,
+                "rv-quit-dialog",
+                "Close Roku Vision",
+                MODAL_WIDTH_COMPACT,
+                |ui, inner_w, max_body_h| {
+                    draw_modal_body(ui, "rv-quit-dialog", inner_w, max_body_h, |ui| {
+                        let body_font = egui::FontId::new(
+                            theme::FONT_SIZE_BODY,
+                            egui::FontFamily::Proportional,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Close all windows? Each device window closes.",
+                                )
+                                .font(body_font.clone())
+                                .color(palette.text_primary),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(theme::SPACE_2);
+                        for line in lines.iter() {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(line)
+                                        .font(body_font.clone())
+                                        .color(palette.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    let (close_btn, cancel_btn) = draw_modal_footer(ui, inner_w, |ui| {
+                        let close = if stops_run {
+                            theme::danger_button(ui, "Close all")
+                        } else {
+                            theme::primary_button(ui, "Close all")
+                        };
+                        let cancel = theme::secondary_button(ui, "Cancel");
+                        (Some(close), cancel)
+                    });
+                    let close_clicked = close_btn.as_ref().is_some_and(egui::Response::clicked);
+                    #[cfg(test)]
+                    {
+                        primary_rect = close_btn.map(|resp| resp.rect);
+                        cancel_rect = Some(cancel_btn.rect);
+                    }
+                    if cancel_btn.clicked() {
+                        event = Some(DialogEvent::Close);
+                    } else if close_clicked {
+                        event = Some(DialogEvent::CloseAll);
                     }
                 },
             );
@@ -3965,6 +4064,29 @@ fn first_zip_path<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathB
         .map(Path::to_path_buf)
 }
 
+/// Return `true` when a close with the default stop rules stops the run of `view`.
+fn run_stops_at_close(view: &SessionView) -> bool {
+    !view.state.is_end() && !view.attached && !view.keep_running && view.run_id.is_some()
+}
+
+/// Return the line of the close dialog for the device window of `name`.
+fn quit_line(name: &str, view: Option<&SessionView>) -> String {
+    let Some(view) = view else {
+        return format!("{name}: the open stops.");
+    };
+    if view.state.is_end() {
+        return format!("{name}: the session ended.");
+    }
+    match view.run_id {
+        None => format!("{name}: no run."),
+        Some(run_id) if run_stops_at_close(view) => format!("{name}: run {run_id} stops."),
+        Some(run_id) if view.attached => {
+            format!("{name}: run {run_id} continues, because Roku Vision did not start it.")
+        }
+        Some(run_id) => format!("{name}: run {run_id} continues, because of --keep-running."),
+    }
+}
+
 fn window_title(device_name: Option<&str>) -> String {
     match device_name.filter(|name| !name.is_empty()) {
         Some(name) => format!("{BASE_TITLE} - {name}"),
@@ -4694,6 +4816,64 @@ mod tests {
 
         let no_zip = [Path::new("/tmp/a.txt"), Path::new("/tmp/b")];
         assert_eq!(first_zip_path(no_zip), None);
+    }
+
+    #[test]
+    fn quit_line_names_the_effect_on_each_run() {
+        use rv_engine::{SessionState, SessionView, VideoState};
+
+        let view = |run_id, attached, keep_running, state| SessionView {
+            device_id: 7,
+            device_name: String::from("box-a"),
+            run_id,
+            class: None,
+            attached,
+            keep_running,
+            state,
+            video: VideoState::Off,
+            max_runtime_secs: None,
+            runtime_secs: None,
+            remaining_secs: None,
+            cost_usd: None,
+            idle_stop_secs: None,
+            idle_secs: 0,
+            held_keys: Vec::new(),
+            first_actions: Vec::new(),
+            notices: Vec::new(),
+        };
+        let owned = view(Some(41), false, false, SessionState::Ready);
+        assert!(super::run_stops_at_close(&owned));
+        assert_eq!(
+            super::quit_line("box-a", Some(&owned)),
+            "box-a: run 41 stops."
+        );
+
+        let attached = view(Some(42), true, false, SessionState::Ready);
+        assert!(!super::run_stops_at_close(&attached));
+        assert_eq!(
+            super::quit_line("box-a", Some(&attached)),
+            "box-a: run 42 continues, because Roku Vision did not start it."
+        );
+
+        let kept = view(Some(43), false, true, SessionState::Ready);
+        assert!(!super::run_stops_at_close(&kept));
+        assert_eq!(
+            super::quit_line("box-a", Some(&kept)),
+            "box-a: run 43 continues, because of --keep-running."
+        );
+
+        let no_run = view(None, false, false, SessionState::Ready);
+        assert!(!super::run_stops_at_close(&no_run));
+        assert_eq!(super::quit_line("box-a", Some(&no_run)), "box-a: no run.");
+
+        let ended = view(Some(44), false, false, SessionState::Closed);
+        assert!(!super::run_stops_at_close(&ended));
+        assert_eq!(
+            super::quit_line("box-a", Some(&ended)),
+            "box-a: the session ended."
+        );
+
+        assert_eq!(super::quit_line("box-a", None), "box-a: the open stops.");
     }
 
     #[test]
@@ -6167,6 +6347,19 @@ mod tests {
                     (
                         "StopConfirm",
                         super::Dialog::StopConfirm { run_id: Some(42) },
+                        true,
+                    ),
+                    (
+                        "QuitConfirm",
+                        super::Dialog::QuitConfirm {
+                            lines: vec![
+                                String::from("box-a: run 41 stops."),
+                                String::from(
+                                    "box-b: run 42 continues, because Roku Vision did not start it.",
+                                ),
+                            ],
+                            stops_run: true,
+                        },
                         true,
                     ),
                 ];

@@ -215,6 +215,20 @@ impl DeviceWindow {
         &self.device_name
     }
 
+    /// Return the device name for the title: the name from the device facts, the session,
+    /// or the device list, in that order.
+    pub(super) fn title_name<'a>(&'a self, view: Option<&'a SessionView>) -> &'a str {
+        self.facts
+            .as_ref()
+            .map(|facts| facts.name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                view.map(|item| item.device_name.as_str())
+                    .filter(|name| !name.is_empty())
+            })
+            .unwrap_or(&self.device_name)
+    }
+
     /// Return `true` for the first device window of the process.
     pub(super) fn is_first(&self) -> bool {
         self.is_first
@@ -375,8 +389,10 @@ impl DeviceWindow {
             show_devices_window(&ctx);
         }
         self.update_title(&ctx, view.as_ref());
+        // An embedded viewport, as in a test harness, reads the input of its parent.
+        let is_own_viewport = ctx.viewport_id() == self.viewport_id;
         WindowOutput {
-            close: ctx.input(|input| input.viewport().close_requested()),
+            close: is_own_viewport && ctx.input(|input| input.viewport().close_requested()),
             close_all,
         }
     }
@@ -917,7 +933,7 @@ impl DeviceWindow {
                         env.controller.stop(session);
                     }
                 }
-                DialogEvent::Open { .. } | DialogEvent::CreateDevice(_) => {
+                DialogEvent::Open { .. } | DialogEvent::CreateDevice(_) | DialogEvent::CloseAll => {
                     self.dialog = None;
                 }
             }
@@ -994,14 +1010,7 @@ impl DeviceWindow {
 
     /// Show the device name in the window title.
     fn update_title(&mut self, ctx: &egui::Context, view: Option<&SessionView>) {
-        let device_name = self
-            .facts
-            .as_ref()
-            .map(|facts| facts.name.as_str())
-            .filter(|name| !name.is_empty())
-            .or_else(|| view.map(|item| item.device_name.as_str()))
-            .unwrap_or(&self.device_name);
-        let title = window_title(Some(device_name));
+        let title = window_title(Some(self.title_name(view)));
         if self.last_title != title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;

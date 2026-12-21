@@ -1751,6 +1751,23 @@ fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
         "one click must send one key to one device"
     );
 
+    // A close of the Devices window asks first. Cancel keeps each window and session.
+    request_root_close(&mut harness);
+    assert!(matches!(
+        &harness.state().dialog,
+        Some(Dialog::QuitConfirm { lines, stops_run: true }) if lines.len() == 2
+    ));
+    assert_eq!(harness.state().windows.len(), 2);
+    harness.run();
+    harness.check_accessibility();
+    harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .click_accesskit();
+    harness.run();
+    assert!(harness.state().dialog.is_none());
+    assert!(!harness.state().close_all_requested);
+    assert_eq!(harness.state().windows.len(), 2);
+
     // A close of one window stops its owned run. The other session stays ready.
     harness.state_mut().close_device_window(box_a);
     assert_eq!(harness.state().windows.len(), 1);
@@ -1773,4 +1790,34 @@ fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
                 && h.query_by_role_and_label(Role::Button, "Start").is_some()
         },
     );
+
+    // "Close all" ends the process: the Devices window sends a close to itself.
+    request_root_close(&mut harness);
+    assert!(matches!(
+        &harness.state().dialog,
+        Some(Dialog::QuitConfirm { lines, .. })
+            if lines.len() == 1 && lines[0].starts_with("box-b: run ") && lines[0].ends_with(" stops.")
+    ));
+    harness
+        .get_by_role_and_label(Role::Button, "Close all")
+        .click_accesskit();
+    harness.step();
+    assert!(harness.state().close_all_requested);
+    let root_commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root_commands.contains(&egui::ViewportCommand::Close));
+}
+
+/// Send a close request of the native Devices window for one frame, as the close button
+/// does. Check that the app cancels the close.
+fn request_root_close(harness: &mut Harness<'_, RvApp>) {
+    harness
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .expect("the root viewport")
+        .events
+        .push(egui::ViewportEvent::Close);
+    harness.step();
+    let root_commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root_commands.contains(&egui::ViewportCommand::CancelClose));
 }
