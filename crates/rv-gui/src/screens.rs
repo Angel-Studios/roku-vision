@@ -61,37 +61,24 @@ pub fn device_summary(devices: &[DeviceView]) -> DeviceSummary {
     summary
 }
 
-/// Active screen of the window.
+/// Active screen of the Devices window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     /// Token setup screen.
     Token,
     /// Device list screen.
     Devices,
-    /// Session viewer screen.
-    Viewer,
 }
 
-/// Select the initial screen of the window.
+/// Select the first screen of the Devices window.
 ///
-/// No token selects [`Screen::Token`]. A token and an open request select [`Screen::Viewer`].
-/// Each other input selects [`Screen::Devices`].
-pub fn first_screen(has_token: bool, has_open: bool) -> Screen {
-    if !has_token {
+/// No token selects [`Screen::Token`]. A token selects [`Screen::Devices`]. Each device
+/// opens in its own device window.
+pub fn first_screen(has_token: bool) -> Screen {
+    if has_token {
+        Screen::Devices
+    } else {
         Screen::Token
-    } else if has_open {
-        Screen::Viewer
-    } else {
-        Screen::Devices
-    }
-}
-
-/// Select the screen after a token check passed.
-pub fn screen_after_login(has_open: bool) -> Screen {
-    if has_open {
-        Screen::Viewer
-    } else {
-        Screen::Devices
     }
 }
 
@@ -455,13 +442,8 @@ mod tests {
 
     #[test]
     fn first_screen_values() {
-        assert_eq!(first_screen(false, false), Screen::Token);
-        assert_eq!(first_screen(false, true), Screen::Token);
-        assert_eq!(first_screen(true, false), Screen::Devices);
-        assert_eq!(first_screen(true, true), Screen::Viewer);
-
-        assert_eq!(screen_after_login(false), Screen::Devices);
-        assert_eq!(screen_after_login(true), Screen::Viewer);
+        assert_eq!(first_screen(false), Screen::Token);
+        assert_eq!(first_screen(true), Screen::Devices);
     }
 
     #[test]

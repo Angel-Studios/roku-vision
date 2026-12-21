@@ -22,7 +22,7 @@ use crate::controller::{
     Controller, FrameSink, InputHandle, UiMsg, spawn_frame_feeder, spawn_input_worker,
 };
 use crate::keymap::{InputCommand, InputTranslator, KeyMap};
-use crate::layout::{PanelSide, fit_aspect, is_compact_width};
+use crate::layout::{MIN_WINDOW, PanelSide, default_window_size, fit_aspect, is_compact_width};
 use crate::panel::{ButtonTracker, PanelAction, RemoteButton};
 use crate::script::{Script, ScriptAction, ScriptInputs, ScriptReport, ScriptRunner};
 use crate::stats::{
@@ -38,6 +38,18 @@ use crate::video::VideoTexture;
 /// The options of a new device window.
 #[derive(Debug, Default)]
 pub(super) struct DeviceWindowOptions {
+    /// The ID of the device of the window.
+    pub(super) device_id: i64,
+    /// The name of the device, for the window title until the session opens.
+    pub(super) device_name: String,
+    /// `true` for the first device window of the process.
+    pub(super) is_first: bool,
+    /// The first inner size of the window. `None` uses the default size for `remote`.
+    pub(super) size: Option<[f32; 2]>,
+    /// The first outer position of the window. `None` lets the system select it.
+    pub(super) position: Option<[f32; 2]>,
+    /// Keep the window above other windows.
+    pub(super) always_on_top: bool,
     /// The first side of the remote panel.
     pub(super) remote: PanelSide,
     /// Start with the sound of the window off.
@@ -69,10 +81,23 @@ pub(super) struct ViewerOutput {
     pub(super) go_devices: bool,
 }
 
+/// The requests of a device window to the Devices window after one frame.
+#[derive(Debug, Default)]
+pub(super) struct WindowOutput {
+    /// The user closed the device window.
+    pub(super) close: bool,
+    /// The window script asked to close all windows.
+    pub(super) close_all: bool,
+}
+
 /// The state of one session: the video, the sound, the keys, the dialogs, and the messages.
 pub(super) struct DeviceWindow {
     device_id: i64,
     device_name: String,
+    is_first: bool,
+    viewport_id: egui::ViewportId,
+    builder: egui::ViewportBuilder,
+    focus_requested: bool,
     pub(super) panel_side: PanelSide,
     /// The side where the remote panel comes back after the user shows it again.
     pub(super) shown_side: PanelSide,
@@ -109,7 +134,6 @@ pub(super) struct DeviceWindow {
     script: Option<ScriptRunner>,
     script_failure_logged: bool,
     script_events: Vec<egui::Event>,
-    script_focus: Option<bool>,
     script_button: Option<RemoteButton>,
     script_file_done: Option<Result<(), String>>,
 }
@@ -117,9 +141,30 @@ pub(super) struct DeviceWindow {
 impl DeviceWindow {
     /// Make a device window with no session.
     pub(super) fn new(options: DeviceWindowOptions) -> Self {
+        let size = options
+            .size
+            .unwrap_or_else(|| default_window_size(options.remote));
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(window_title(Some(&options.device_name)))
+            .with_app_id(crate::WINDOW_APP_ID)
+            .with_inner_size(size)
+            .with_min_inner_size(MIN_WINDOW);
+        if let Some(icon) = crate::window_icon() {
+            builder = builder.with_icon(icon);
+        }
+        if let Some(position) = options.position {
+            builder = builder.with_position(position);
+        }
+        if options.always_on_top {
+            builder = builder.with_window_level(egui::WindowLevel::AlwaysOnTop);
+        }
         Self {
-            device_id: 0,
-            device_name: String::new(),
+            device_id: options.device_id,
+            device_name: options.device_name,
+            is_first: options.is_first,
+            viewport_id: egui::ViewportId::from_hash_of(("rv-device-window", options.device_id)),
+            builder,
+            focus_requested: false,
             panel_side: options.remote,
             shown_side: PanelSide::default(),
             stats_interval: options.stats_interval,
@@ -132,7 +177,7 @@ impl DeviceWindow {
             last_run_id: None,
             last_audio_state: None,
             last_audio_muted: None,
-            last_title: String::from(super::BASE_TITLE),
+            last_title: String::new(),
             video: VideoTexture::default(),
             video_active_area: None,
             has_frame: false,
@@ -155,7 +200,6 @@ impl DeviceWindow {
             script: options.script.map(ScriptRunner::new),
             script_failure_logged: false,
             script_events: Vec::new(),
-            script_focus: None,
             script_button: None,
             script_file_done: None,
         }
@@ -164,6 +208,21 @@ impl DeviceWindow {
     /// Return the ID of the device of this window.
     pub(super) fn device_id(&self) -> i64 {
         self.device_id
+    }
+
+    /// Return the name of the device of this window.
+    pub(super) fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    /// Return `true` for the first device window of the process.
+    pub(super) fn is_first(&self) -> bool {
+        self.is_first
+    }
+
+    /// Bring this window to the front at its next frame.
+    pub(super) fn request_focus(&mut self) {
+        self.focus_requested = true;
     }
 
     /// Return the session of this window, when one is open.
@@ -196,34 +255,6 @@ impl DeviceWindow {
         let mut stats = self.stats.view();
         stats.audio = self.audio_view();
         stats
-    }
-
-    /// Put the input of the window script into the raw input of the next frame.
-    pub(super) fn apply_script_input(&mut self, raw_input: &mut egui::RawInput) {
-        if !self.script_events.is_empty() {
-            raw_input.events.append(&mut self.script_events);
-        }
-        if let Some(focused) = self.script_focus.take() {
-            raw_input.focused = focused;
-        }
-    }
-
-    /// Clear the video and the notes of the last session before an open of `device_id`.
-    pub(super) fn prepare_open(&mut self, device_id: i64, device_name: String) {
-        self.device_id = device_id;
-        self.device_name = device_name;
-        self.stop_feeder();
-        self.has_frame = false;
-        self.video_active_area = None;
-        self.close_summary = None;
-        self.dismissed_warning = None;
-    }
-
-    /// Stop the video and the sound when the user goes back to the device list.
-    pub(super) fn leave(&mut self) {
-        self.stop_feeder();
-        self.has_frame = false;
-        self.video_active_area = None;
     }
 
     /// Show `session` in this window: start the input worker, the frame feeder, and the sound.
@@ -322,6 +353,44 @@ impl DeviceWindow {
         }
     }
 
+    /// Draw this window in its viewport for one frame.
+    ///
+    /// Run the window script, draw the device view and the dialog, and send the keys.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        env: &WindowEnv<'_>,
+        now: Instant,
+    ) -> WindowOutput {
+        let ctx = ui.ctx().clone();
+        if self.focus_requested {
+            self.focus_requested = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        let view = self.view();
+        let close_all = self.poll_script(&ctx, env.controller, now, view.as_ref());
+        let output = self.draw(ui, &ctx, env, view.as_ref(), now);
+        if output.go_devices {
+            show_devices_window(&ctx);
+        }
+        self.update_title(&ctx, view.as_ref());
+        WindowOutput {
+            close: ctx.input(|input| input.viewport().close_requested()),
+            close_all,
+        }
+    }
+
+    /// Return the viewport ID of this window.
+    pub(super) fn viewport_id(&self) -> egui::ViewportId {
+        self.viewport_id
+    }
+
+    /// Return the settings of the native window.
+    pub(super) fn viewport_builder(&self) -> egui::ViewportBuilder {
+        self.builder.clone()
+    }
+
     /// Draw the device view and its dialog, and send the keys of the frame to the device.
     pub(super) fn draw(
         &mut self,
@@ -334,8 +403,9 @@ impl DeviceWindow {
         let (buttons, output) = self.draw_viewer_screen(ui, ctx, env, view, now);
         let dialog_was_open = self.dialog.is_some();
         self.draw_dialog(ctx, env);
+        let script_events = std::mem::take(&mut self.script_events);
         if super::viewer_input_allowed(dialog_was_open, self.dialog.is_some()) {
-            self.process_viewer_input(ctx, view, buttons, now);
+            self.process_viewer_input(ctx, view, buttons, script_events, now);
         } else {
             self.release_viewer_input_for_dialog(view, now);
         }
@@ -377,15 +447,17 @@ impl DeviceWindow {
         self.frame_sink = None;
     }
 
+    /// Run the window script for one frame. Return `true` when the script asks to close
+    /// all windows.
     pub(super) fn poll_script(
         &mut self,
         ctx: &egui::Context,
         controller: &Controller,
         now: Instant,
         view: Option<&SessionView>,
-    ) {
+    ) -> bool {
         let Some(runner) = self.script.as_mut() else {
-            return;
+            return false;
         };
         let input_pending = self.input.as_ref().map_or(0, InputHandle::pending);
         let file_done = self.script_file_done.take();
@@ -406,14 +478,11 @@ impl DeviceWindow {
         }
 
         let mut request_repaint = false;
+        let mut close_all = false;
         for action in actions {
             match action {
                 ScriptAction::Events(events) => {
                     self.script_events.extend(events);
-                    request_repaint = true;
-                }
-                ScriptAction::FocusFlag(flag) => {
-                    self.script_focus = Some(flag);
                     request_repaint = true;
                 }
                 ScriptAction::ButtonDown(button) => {
@@ -461,13 +530,14 @@ impl DeviceWindow {
                     request_repaint = true;
                 }
                 ScriptAction::Close => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    close_all = true;
                 }
             }
         }
         if request_repaint {
             ctx.request_repaint();
         }
+        close_all
     }
 
     pub(super) fn upload_pending_frame(&mut self, frame: &eframe::Frame, now: Instant) {
@@ -578,7 +648,7 @@ impl DeviceWindow {
         let viewport_width = ui.max_rect().width();
         let compact = is_compact_width(viewport_width);
         let is_end = view.is_some_and(|item| item.state.is_end());
-        let go_devices = self.draw_viewer_status_bar(ui, view, viewport_width, is_end);
+        let go_devices = self.draw_viewer_status_bar(ui, view, viewport_width);
         let mut buttons = ViewerButtons::default();
         let mut panel_action: Option<PanelAction> = None;
 
@@ -727,7 +797,6 @@ impl DeviceWindow {
         ui: &mut egui::Ui,
         view: Option<&SessionView>,
         viewport_width: f32,
-        is_end: bool,
     ) -> bool {
         let output = draw_viewer_status_bar_panel(
             ui,
@@ -736,7 +805,6 @@ impl DeviceWindow {
             view,
             self.facts.as_ref(),
             viewport_width,
-            is_end,
         );
         output.go_devices
     }
@@ -820,7 +888,7 @@ impl DeviceWindow {
 
         if let Some(event) = output.event {
             match event {
-                DialogEvent::Close { .. } => {
+                DialogEvent::Close => {
                     self.dialog = None;
                 }
                 DialogEvent::SideloadInstall(path) => {
@@ -887,6 +955,7 @@ impl DeviceWindow {
         ctx: &egui::Context,
         view: Option<&SessionView>,
         buttons: ViewerButtons,
+        script_events: Vec<egui::Event>,
         now: Instant,
     ) {
         let is_end = view.is_some_and(|item| item.state.is_end());
@@ -899,7 +968,8 @@ impl DeviceWindow {
         } else if view.is_some() {
             self.was_end_state = false;
             let keyboard_free = self.dialog.is_none() && !ctx.egui_wants_keyboard_input();
-            let events = ctx.input(|i| i.events.clone());
+            let mut events = ctx.input(|i| i.events.clone());
+            events.extend(script_events);
             let mut commands = self.translator.translate(&events, keyboard_free);
             let active_button = self.script_button.or(buttons.pointer);
             let tracker_commands = self.tracker.update(active_button);
@@ -922,26 +992,28 @@ impl DeviceWindow {
         }
     }
 
-    /// Show the device name in the window title while `shows_device` is `true`.
-    pub(super) fn update_title(
-        &mut self,
-        ctx: &egui::Context,
-        view: Option<&SessionView>,
-        shows_device: bool,
-    ) {
-        let device_name = if shows_device {
-            self.facts
-                .as_ref()
-                .map(|facts| facts.name.as_str())
-                .filter(|name| !name.is_empty())
-                .or_else(|| view.map(|item| item.device_name.as_str()))
-        } else {
-            None
-        };
-        let title = window_title(device_name);
+    /// Show the device name in the window title.
+    fn update_title(&mut self, ctx: &egui::Context, view: Option<&SessionView>) {
+        let device_name = self
+            .facts
+            .as_ref()
+            .map(|facts| facts.name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| view.map(|item| item.device_name.as_str()))
+            .unwrap_or(&self.device_name);
+        let title = window_title(Some(device_name));
         if self.last_title != title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
     }
+}
+
+/// Bring the Devices window to the front, also when it is minimized.
+fn show_devices_window(ctx: &egui::Context) {
+    ctx.send_viewport_cmd_to(
+        egui::ViewportId::ROOT,
+        egui::ViewportCommand::Minimized(false),
+    );
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
 }
