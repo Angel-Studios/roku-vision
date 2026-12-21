@@ -1576,7 +1576,8 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
         .expect("StopConfirm modal must expose its centered Stop button");
     modal_stop.click();
     drop(stop_buttons);
-    harness.run();
+    // The video area can show a spinner while the device stops, so step one frame only.
+    harness.step();
     step_until(&mut harness, Duration::from_secs(15), "session stop", |h| {
         h.state()
             .device
