@@ -129,12 +129,21 @@ enum DeviceClick {
 }
 
 enum DialogEvent {
-    Close { to_devices: bool },
-    Open(Box<SessionOptions>),
+    Close {
+        to_devices: bool,
+    },
+    Open {
+        device_id: i64,
+        device_name: String,
+        options: Box<SessionOptions>,
+    },
     CreateDevice(NewDevice),
     SideloadInstall(PathBuf),
     SideloadRemove,
-    Snapshot { device_id: i64, name: String },
+    Snapshot {
+        device_id: i64,
+        name: String,
+    },
     StopSession,
 }
 
@@ -347,54 +356,46 @@ impl RvApp {
                                 from_initial_open: true,
                             });
                         } else {
-                            self.begin_open(options);
+                            self.begin_open(device.id, device.name, options);
                         }
                     }
                     Err(err) => self.open_failed(err.message().to_owned(), now),
                 },
-                UiMsg::Opened { result, facts } => match result {
-                    Ok(session) => self.attach_session(session, facts, now),
-                    Err(err) => self.open_failed(err.message().to_owned(), now),
-                },
-                UiMsg::StillSaved(result) => match result {
-                    Ok(path) => {
-                        self.device.set_message(
-                            format!("Saved still to {}.", path.display()),
-                            false,
-                            now,
-                        );
+                UiMsg::Opened {
+                    device_id,
+                    result,
+                    facts,
+                } => {
+                    if device_id == self.device.device_id() {
+                        match result {
+                            Ok(session) => self.attach_session(session, facts, now),
+                            Err(err) => self.open_failed(err.message().to_owned(), now),
+                        }
+                    } else if let Ok(session) = result {
+                        // The window of this device closed before the open ended.
+                        self.controller.close(session);
                     }
-                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
-                },
-                UiMsg::Sideload(result) => match result {
-                    Ok(view) => self.device.set_message(sideload_message(&view), false, now),
-                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
-                },
-                UiMsg::SnapshotSaved(result) => match result {
-                    Ok(view) => {
-                        let label = view
-                            .name
-                            .as_deref()
-                            .filter(|name| !name.is_empty())
-                            .map_or_else(
-                                || format!("snapshot {}", view.id),
-                                |name| format!("snapshot '{name}'"),
-                            );
-                        self.device
-                            .set_message(format!("Saved {label}."), false, now);
+                }
+                UiMsg::Closed {
+                    device_id,
+                    result: Ok(outcome),
+                } if device_id != self.device.device_id() => {
+                    self.set_message(close_text(&outcome), false, now);
+                }
+                UiMsg::Closed {
+                    device_id,
+                    result: Err(err),
+                } if device_id != self.device.device_id() => {
+                    self.set_message(err.message().to_owned(), true, now);
+                }
+                msg @ (UiMsg::StillSaved { .. }
+                | UiMsg::Sideload { .. }
+                | UiMsg::SnapshotSaved { .. }
+                | UiMsg::Closed { .. }
+                | UiMsg::ScriptFile { .. }) => {
+                    if msg.device_id() == Some(self.device.device_id()) {
+                        self.device.handle_msg(msg, now);
                     }
-                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
-                },
-                UiMsg::Closed(result) => match result {
-                    Ok(outcome) => {
-                        let text = close_text(&outcome);
-                        self.device.close_summary = Some(text.clone());
-                        self.device.set_message(text, false, now);
-                    }
-                    Err(err) => self.device.set_message(err.message().to_owned(), true, now),
-                },
-                UiMsg::ScriptFile(result) => {
-                    self.device.script_file_done(result);
                 }
             }
         }
@@ -425,10 +426,10 @@ impl RvApp {
         }
     }
 
-    fn begin_open(&mut self, options: SessionOptions) {
-        self.device.prepare_open();
+    fn begin_open(&mut self, device_id: i64, device_name: String, options: SessionOptions) {
+        self.device.prepare_open(device_id, device_name);
         self.screen = Screen::Viewer;
-        self.controller.open(options);
+        self.controller.open(device_id, options);
     }
 
     fn attach_session(&mut self, session: Session, facts: Option<DeviceFacts>, now: Instant) {
@@ -542,7 +543,7 @@ impl RvApp {
                         self.defaults.start.clone(),
                         false,
                     );
-                    self.begin_open(options);
+                    self.begin_open(device.id, device.name, options);
                 }
                 DeviceClick::AttachWithApproval(device) => {
                     let options = build_session_options(
@@ -576,9 +577,13 @@ impl RvApp {
                         self.screen = Screen::Devices;
                     }
                 }
-                DialogEvent::Open(options) => {
+                DialogEvent::Open {
+                    device_id,
+                    device_name,
+                    options,
+                } => {
                     self.dialog = None;
-                    self.begin_open(*options);
+                    self.begin_open(device_id, device_name, *options);
                 }
                 DialogEvent::CreateDevice(request) => {
                     if let Some(Dialog::NewDevice { error, busy, .. }) = &mut self.dialog {
@@ -1274,7 +1279,11 @@ fn draw_dialog_modal(
                                         start,
                                         false,
                                     );
-                                    event = Some(DialogEvent::Open(Box::new(options)));
+                                    event = Some(DialogEvent::Open {
+                                        device_id: device.id,
+                                        device_name: device.name.clone(),
+                                        options: Box::new(options),
+                                    });
                                 }
                                 Err(msg) => {
                                     *error = Some(msg);
@@ -1333,7 +1342,11 @@ fn draw_dialog_modal(
                     } else if attach_clicked {
                         let mut approved = options.as_ref().clone();
                         approved.allow_foreign = true;
-                        event = Some(DialogEvent::Open(Box::new(approved)));
+                        event = Some(DialogEvent::Open {
+                            device_id: device.id,
+                            device_name: device.name.clone(),
+                            options: Box::new(approved),
+                        });
                     }
                 },
             );
@@ -6747,8 +6760,8 @@ mod tests {
         out.textures_delta.clear();
         assert!(matches!(
             good_rt_evt,
-            Some(super::DialogEvent::Open(ref opts))
-                if opts.start.max_runtime == Some(Duration::from_secs(1_800))
+            Some(super::DialogEvent::Open { device_id: 4, ref options, .. })
+                if options.start.max_runtime == Some(Duration::from_secs(1_800))
         ));
 
         // Start load error state shows the error banner and Cancel.
@@ -6832,7 +6845,7 @@ mod tests {
         let attach_pos = app_out.primary_rect.expect("Attach must draw").center();
         assert!(matches!(
             click_modal(&ctx_act, &mut approval, true, attach_pos),
-            Some(super::DialogEvent::Open(ref opts)) if opts.allow_foreign
+            Some(super::DialogEvent::Open { ref options, .. }) if options.allow_foreign
         ));
 
         let mut stop_dlg = super::Dialog::StopConfirm { run_id: None };

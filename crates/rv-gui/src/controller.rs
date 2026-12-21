@@ -43,14 +43,49 @@ pub(crate) enum UiMsg {
         result: Result<DeviceView>,
     },
     Opened {
+        device_id: i64,
         result: Result<Session>,
         facts: Option<DeviceFacts>,
     },
-    StillSaved(Result<PathBuf>),
-    Sideload(Result<SideloadView>),
-    SnapshotSaved(Result<SnapshotView>),
-    Closed(Result<CloseOutcome>),
-    ScriptFile(std::result::Result<(), String>),
+    StillSaved {
+        device_id: i64,
+        result: Result<PathBuf>,
+    },
+    Sideload {
+        device_id: i64,
+        result: Result<SideloadView>,
+    },
+    SnapshotSaved {
+        device_id: i64,
+        result: Result<SnapshotView>,
+    },
+    Closed {
+        device_id: i64,
+        result: Result<CloseOutcome>,
+    },
+    ScriptFile {
+        device_id: i64,
+        result: std::result::Result<(), String>,
+    },
+}
+
+impl UiMsg {
+    /// Return the device ID of a result for a session, or `None` for each other message.
+    pub(crate) fn device_id(&self) -> Option<i64> {
+        match self {
+            Self::Opened { device_id, .. }
+            | Self::StillSaved { device_id, .. }
+            | Self::Sideload { device_id, .. }
+            | Self::SnapshotSaved { device_id, .. }
+            | Self::Closed { device_id, .. }
+            | Self::ScriptFile { device_id, .. } => Some(*device_id),
+            Self::LoggedIn(_)
+            | Self::Devices(_)
+            | Self::DeviceCreated(_)
+            | Self::StartChoices { .. }
+            | Self::DeviceForOpen { .. } => None,
+        }
+    }
 }
 
 /// The async launcher that runs engine operations for the UI thread.
@@ -184,10 +219,10 @@ impl Controller {
         });
     }
 
-    /// Open a session.
+    /// Open a session on the device `device_id`.
     ///
     /// Read the device facts for the status line after the open succeeds.
-    pub(crate) fn open(&self, options: SessionOptions) {
+    pub(crate) fn open(&self, device_id: i64, options: SessionOptions) {
         let account = self.account.clone();
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
@@ -207,7 +242,15 @@ impl Controller {
                 },
                 None => (Err(no_account_error()), None),
             };
-            send_msg(&tx, &notify, UiMsg::Opened { result, facts });
+            send_msg(
+                &tx,
+                &notify,
+                UiMsg::Opened {
+                    device_id,
+                    result,
+                    facts,
+                },
+            );
         });
     }
 
@@ -215,6 +258,7 @@ impl Controller {
     ///
     /// Write the PNG bytes into `dir` and send the file path.
     pub(crate) fn still(&self, session: Session, dir: PathBuf) {
+        let device_id = session.status().device_id;
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
@@ -241,7 +285,7 @@ impl Controller {
                 Ok(path)
             }
             .await;
-            send_msg(&tx, &notify, UiMsg::StillSaved(result));
+            send_msg(&tx, &notify, UiMsg::StillSaved { device_id, result });
         });
     }
 
@@ -249,6 +293,7 @@ impl Controller {
     ///
     /// Send the write result in [`UiMsg::ScriptFile`].
     pub(crate) fn still_to(&self, session: Session, path: PathBuf) {
+        let device_id = session.status().device_id;
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
@@ -268,7 +313,7 @@ impl Controller {
                 Ok(())
             }
             .await;
-            send_msg(&tx, &notify, UiMsg::ScriptFile(result));
+            send_msg(&tx, &notify, UiMsg::ScriptFile { device_id, result });
         });
     }
 
@@ -276,6 +321,7 @@ impl Controller {
     ///
     /// Install the archive on `session` with `password`.
     pub(crate) fn sideload_install(&self, session: Session, path: PathBuf, password: Secret) {
+        let device_id = session.status().device_id;
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
@@ -291,17 +337,18 @@ impl Controller {
                 session.sideload_install(archive, &password).await
             }
             .await;
-            send_msg(&tx, &notify, UiMsg::Sideload(result));
+            send_msg(&tx, &notify, UiMsg::Sideload { device_id, result });
         });
     }
 
     /// Remove the developer channel from `session`.
     pub(crate) fn sideload_delete(&self, session: Session, password: Secret) {
+        let device_id = session.status().device_id;
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
             let result = session.sideload_delete(&password).await;
-            send_msg(&tx, &notify, UiMsg::Sideload(result));
+            send_msg(&tx, &notify, UiMsg::Sideload { device_id, result });
         });
     }
 
@@ -318,21 +365,27 @@ impl Controller {
                 }
                 None => Err(no_account_error()),
             };
-            send_msg(&tx, &notify, UiMsg::SnapshotSaved(result));
+            send_msg(&tx, &notify, UiMsg::SnapshotSaved { device_id, result });
         });
     }
 
     /// Close `session` with an explicit stop request.
     pub(crate) fn stop(&self, session: Session) {
+        self.close_with(session, StopChoice::Stop { force: false });
+    }
+
+    /// Close `session` with the stop rules of the program: stop an owned run only.
+    pub(crate) fn close(&self, session: Session) {
+        self.close_with(session, StopChoice::Default);
+    }
+
+    fn close_with(&self, session: Session, stop: StopChoice) {
+        let device_id = session.status().device_id;
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
-            let result = session
-                .close(CloseOptions {
-                    stop: StopChoice::Stop { force: false },
-                })
-                .await;
-            send_msg(&tx, &notify, UiMsg::Closed(result));
+            let result = session.close(CloseOptions { stop }).await;
+            send_msg(&tx, &notify, UiMsg::Closed { device_id, result });
         });
     }
 }
@@ -697,10 +750,17 @@ mod tests {
             let (notify, notify_count) = counting_notify();
             let (controller, rx) = Controller::new(Handle::current(), Some(account), notify);
 
-            controller.open(session_options("box-1", false));
+            controller.open(id, session_options("box-1", false));
 
             let (session, facts) = match recv_msg(&rx).await {
-                UiMsg::Opened { result, facts } => (result.expect("session opened"), facts),
+                UiMsg::Opened {
+                    device_id,
+                    result,
+                    facts,
+                } => {
+                    assert_eq!(device_id, id);
+                    (result.expect("session opened"), facts)
+                }
                 other => panic!("expected Opened, got {other:?}"),
             };
             assert!(notify_count.load(Ordering::Acquire) >= 1);
@@ -1017,7 +1077,10 @@ mod tests {
             standin.advance(id);
 
             let outcome = match recv_msg(&rx).await {
-                UiMsg::Closed(result) => result.expect("stop closed"),
+                UiMsg::Closed { device_id, result } => {
+                    assert_eq!(device_id, id);
+                    result.expect("stop closed")
+                }
                 other => panic!("expected Closed, got {other:?}"),
             };
             assert!(notify_count.load(Ordering::Acquire) >= 1);
@@ -1124,9 +1187,10 @@ mod tests {
                 other => panic!("expected DeviceForOpen Auth error, got {other:?}"),
             }
 
-            controller.open(session_options("box-1", false));
+            controller.open(5, session_options("box-1", false));
             match recv_msg(&rx).await {
                 UiMsg::Opened {
+                    device_id: 5,
                     result: Err(err),
                     facts: None,
                 } => {
@@ -1138,7 +1202,10 @@ mod tests {
 
             controller.snapshot(7, String::from("snap-1"));
             match recv_msg(&rx).await {
-                UiMsg::SnapshotSaved(Err(err)) => {
+                UiMsg::SnapshotSaved {
+                    device_id: 7,
+                    result: Err(err),
+                } => {
                     assert_eq!(err.kind(), ErrorKind::Auth);
                     assert_eq!(err.message(), NO_ACCOUNT_MESSAGE);
                 }
@@ -1173,7 +1240,11 @@ mod tests {
 
             controller.snapshot(id, String::from("dev-mode"));
             match recv_msg(&rx).await {
-                UiMsg::SnapshotSaved(Ok(snap)) => {
+                UiMsg::SnapshotSaved {
+                    device_id,
+                    result: Ok(snap),
+                } => {
+                    assert_eq!(device_id, id);
                     assert_eq!(snap.name.as_deref(), Some("dev-mode"));
                 }
                 other => panic!("expected SnapshotSaved, got {other:?}"),
@@ -1207,7 +1278,10 @@ mod tests {
 
             controller.still(session.clone(), dir.path().to_path_buf());
             let still_path = match recv_msg(&rx).await {
-                UiMsg::StillSaved(Ok(path)) => path,
+                UiMsg::StillSaved {
+                    device_id,
+                    result: Ok(path),
+                } if device_id == id => path,
                 other => panic!("expected StillSaved, got {other:?}"),
             };
             let bytes = fs::read(&still_path).expect("read still file");
@@ -1217,13 +1291,19 @@ mod tests {
             fs::write(&zip_path, b"PK\x03\x04made-up-archive").expect("write zip");
             controller.sideload_install(session.clone(), zip_path, Secret::new(DEV_PASSWORD));
             match recv_msg(&rx).await {
-                UiMsg::Sideload(Ok(view)) => assert_eq!(view.outcome, SideloadResult::Installed),
+                UiMsg::Sideload {
+                    device_id,
+                    result: Ok(view),
+                } if device_id == id => assert_eq!(view.outcome, SideloadResult::Installed),
                 other => panic!("expected Sideload Installed, got {other:?}"),
             }
 
             controller.sideload_delete(session.clone(), Secret::new(DEV_PASSWORD));
             match recv_msg(&rx).await {
-                UiMsg::Sideload(Ok(view)) => assert_eq!(view.outcome, SideloadResult::Deleted),
+                UiMsg::Sideload {
+                    device_id,
+                    result: Ok(view),
+                } if device_id == id => assert_eq!(view.outcome, SideloadResult::Deleted),
                 other => panic!("expected Sideload Deleted, got {other:?}"),
             }
 

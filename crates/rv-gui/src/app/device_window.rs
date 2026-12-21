@@ -15,7 +15,7 @@ use super::{
     Dialog, DialogEvent, MESSAGE_LIFETIME, NO_DEV_PASSWORD_MESSAGE, TimedMessage, ViewerButtons,
     active_area_uv, color_image_to_rgba, draw_dialog_modal, draw_drop_overlay,
     draw_video_placeholder_card, draw_viewer_hud_overlays_in, draw_viewer_inspector_panel,
-    draw_viewer_status_bar_panel, first_zip_path, window_title,
+    draw_viewer_status_bar_panel, first_zip_path, sideload_message, window_title,
 };
 use crate::audio::{AudioControl, AudioOutput, OutputState};
 use crate::controller::{
@@ -29,7 +29,8 @@ use crate::stats::{
     AdapterView, AudioStatsView, BufferStatsView, WindowStats, WindowStatsView, stats_line,
 };
 use crate::status::{
-    DeviceFacts, HELP_TEXT, runtime_warning, video_area_text, video_label, video_shows_spinner,
+    DeviceFacts, HELP_TEXT, close_text, runtime_warning, video_area_text, video_label,
+    video_shows_spinner,
 };
 use crate::theme;
 use crate::video::VideoTexture;
@@ -70,6 +71,8 @@ pub(super) struct ViewerOutput {
 
 /// The state of one session: the video, the sound, the keys, the dialogs, and the messages.
 pub(super) struct DeviceWindow {
+    device_id: i64,
+    device_name: String,
     pub(super) panel_side: PanelSide,
     /// The side where the remote panel comes back after the user shows it again.
     pub(super) shown_side: PanelSide,
@@ -115,6 +118,8 @@ impl DeviceWindow {
     /// Make a device window with no session.
     pub(super) fn new(options: DeviceWindowOptions) -> Self {
         Self {
+            device_id: 0,
+            device_name: String::new(),
             panel_side: options.remote,
             shown_side: PanelSide::default(),
             stats_interval: options.stats_interval,
@@ -154,6 +159,11 @@ impl DeviceWindow {
             script_button: None,
             script_file_done: None,
         }
+    }
+
+    /// Return the ID of the device of this window.
+    pub(super) fn device_id(&self) -> i64 {
+        self.device_id
     }
 
     /// Return the session of this window, when one is open.
@@ -198,8 +208,10 @@ impl DeviceWindow {
         }
     }
 
-    /// Clear the video and the notes of the last session before a new open.
-    pub(super) fn prepare_open(&mut self) {
+    /// Clear the video and the notes of the last session before an open of `device_id`.
+    pub(super) fn prepare_open(&mut self, device_id: i64, device_name: String) {
+        self.device_id = device_id;
+        self.device_name = device_name;
         self.stop_feeder();
         self.has_frame = false;
         self.video_active_area = None;
@@ -263,9 +275,51 @@ impl DeviceWindow {
         self.stats.session_opened(now);
     }
 
-    /// Give the result of a still for the window script to the script runner.
-    pub(super) fn script_file_done(&mut self, result: Result<(), String>) {
-        self.script_file_done = Some(result);
+    /// Show the result of a session operation of this window.
+    pub(super) fn handle_msg(&mut self, msg: UiMsg, now: Instant) {
+        match msg {
+            UiMsg::StillSaved { result, .. } => match result {
+                Ok(path) => {
+                    self.set_message(format!("Saved still to {}.", path.display()), false, now);
+                }
+                Err(err) => self.set_message(err.message().to_owned(), true, now),
+            },
+            UiMsg::Sideload { result, .. } => match result {
+                Ok(view) => self.set_message(sideload_message(&view), false, now),
+                Err(err) => self.set_message(err.message().to_owned(), true, now),
+            },
+            UiMsg::SnapshotSaved { result, .. } => match result {
+                Ok(view) => {
+                    let label = view
+                        .name
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .map_or_else(
+                            || format!("snapshot {}", view.id),
+                            |name| format!("snapshot '{name}'"),
+                        );
+                    self.set_message(format!("Saved {label}."), false, now);
+                }
+                Err(err) => self.set_message(err.message().to_owned(), true, now),
+            },
+            UiMsg::Closed { result, .. } => match result {
+                Ok(outcome) => {
+                    let text = close_text(&outcome);
+                    self.close_summary = Some(text.clone());
+                    self.set_message(text, false, now);
+                }
+                Err(err) => self.set_message(err.message().to_owned(), true, now),
+            },
+            UiMsg::ScriptFile { result, .. } => {
+                self.script_file_done = Some(result);
+            }
+            UiMsg::LoggedIn(_)
+            | UiMsg::Devices(_)
+            | UiMsg::DeviceCreated(_)
+            | UiMsg::StartChoices { .. }
+            | UiMsg::DeviceForOpen { .. }
+            | UiMsg::Opened { .. } => {}
+        }
     }
 
     /// Draw the device view and its dialog, and send the keys of the frame to the device.
@@ -379,6 +433,7 @@ impl DeviceWindow {
                     }
                 }
                 ScriptAction::WindowShot(path) => {
+                    let device_id = self.device_id;
                     let tx = controller.sender();
                     let notify = controller.notify();
                     ctx.request_screenshot(move |image| {
@@ -390,7 +445,7 @@ impl DeviceWindow {
                                     format!("cannot write {}: {err}", path.display())
                                 })
                             });
-                        let _ = tx.send(UiMsg::ScriptFile(result));
+                        let _ = tx.send(UiMsg::ScriptFile { device_id, result });
                         notify();
                     });
                 }
@@ -794,7 +849,7 @@ impl DeviceWindow {
                         env.controller.stop(session);
                     }
                 }
-                DialogEvent::Open(_) | DialogEvent::CreateDevice(_) => {
+                DialogEvent::Open { .. } | DialogEvent::CreateDevice(_) => {
                     self.dialog = None;
                 }
             }
