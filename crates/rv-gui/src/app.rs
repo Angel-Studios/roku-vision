@@ -15,7 +15,7 @@ use rv_engine::{
 };
 
 use crate::audio::{AudioControl, OutputState, sound_row};
-use crate::controller::{Controller, UiMsg};
+use crate::controller::{Controller, OpenRegistry, UiMsg, WindowTag};
 use crate::icons::{self, Icon};
 use crate::layout::{PanelSide, STATUS_HEIGHT, active_area_uv, inspector_width, is_compact_width};
 use crate::panel::{PanelAction, RemoteButton};
@@ -73,6 +73,8 @@ pub(crate) struct OutcomeSlot {
     pub(crate) closed: Vec<Session>,
     /// The sessions of the device windows that are open.
     pub(crate) open: Vec<Session>,
+    /// The opens of the controller, for the sessions that no window took before the exit.
+    pub(crate) opens: Option<Arc<OpenRegistry>>,
     pub(crate) stats: WindowStatsView,
     pub(crate) script: Option<ScriptReport>,
 }
@@ -84,6 +86,7 @@ impl OutcomeSlot {
         GuiOutcome {
             session: self.session.take(),
             sessions,
+            opens: crate::PendingOpens(self.opens.take().unwrap_or_default()),
             stats: std::mem::take(&mut self.stats),
             script: self.script.take(),
         }
@@ -120,7 +123,6 @@ enum Dialog {
         needs_focus: bool,
     },
     Snapshot {
-        device_id: i64,
         name: String,
         error: Option<String>,
         needs_focus: bool,
@@ -156,7 +158,6 @@ enum DialogEvent {
     SideloadInstall(PathBuf),
     SideloadRemove,
     Snapshot {
-        device_id: i64,
         name: String,
     },
     StopSession,
@@ -227,6 +228,7 @@ pub(crate) struct RvApp {
     message: Option<TimedMessage>,
     focus_requested: bool,
     close_all_requested: bool,
+    last_open_id: u64,
     windows: Vec<DeviceWindow>,
     token_input: String,
     token_visible: bool,
@@ -273,6 +275,7 @@ impl RvApp {
         let screen = first_screen(has_account);
         let has_open = inputs.open.is_some();
         let (controller, rx) = Controller::new(inputs.runtime.clone(), account, notify);
+        outcome.lock().unwrap_or_else(|err| err.into_inner()).opens = Some(controller.opens());
         let token_store: Arc<dyn TokenStore> = Arc::from(inputs.token_store);
 
         Self {
@@ -301,6 +304,7 @@ impl RvApp {
             message: None,
             focus_requested: false,
             close_all_requested: false,
+            last_open_id: 0,
             windows: Vec::new(),
             token_input: String::new(),
             token_visible: false,
@@ -424,21 +428,18 @@ impl RvApp {
                     }
                     Err(err) => self.read_for_open_failed(&err, now),
                 },
-                UiMsg::Opened {
-                    device_id,
-                    result,
-                    facts,
-                } => match result {
+                UiMsg::Opened { tag, result, facts } => match result {
                     Ok(session) => {
                         self.refresh_devices();
-                        if self.window_index(device_id).is_some() {
-                            self.attach_session(device_id, session, facts, now);
+                        self.controller.claim(tag.open_id);
+                        if self.tag_index(tag).is_some() {
+                            self.attach_session(tag, session, facts, now);
                         } else {
-                            // The window of this device closed before the open ended.
-                            self.closed_session(session);
+                            // The window of this open closed before the open ended.
+                            self.closed_session(tag, session);
                         }
                     }
-                    Err(err) => self.open_failed(device_id, err.message().to_owned(), now),
+                    Err(err) => self.open_failed(tag, err.message().to_owned(), now),
                 },
                 msg @ (UiMsg::StillSaved { .. }
                 | UiMsg::Sideload { .. }
@@ -448,11 +449,11 @@ impl RvApp {
                     if matches!(msg, UiMsg::Closed { .. }) {
                         self.refresh_devices();
                     }
-                    let index = msg.device_id().and_then(|id| self.window_index(id));
+                    let index = msg.tag().and_then(|tag| self.tag_index(tag));
                     match (index, msg) {
                         (Some(index), msg) => self.windows[index].handle_msg(msg, now),
-                        (None, UiMsg::Closed { device_id, result }) => {
-                            self.show_close_result(device_id, result, now);
+                        (None, UiMsg::Closed { tag, result }) => {
+                            self.show_close_result(tag.device_id, result, now);
                         }
                         (None, _) => {}
                     }
@@ -467,6 +468,11 @@ impl RvApp {
             self.devices_loading = true;
             self.controller.load_devices();
         }
+    }
+
+    /// Return the index of the device window of the open in `tag`.
+    fn tag_index(&self, tag: WindowTag) -> Option<usize> {
+        self.windows.iter().position(|window| window.tag() == tag)
     }
 
     /// Return the index of the device window of `device_id`.
@@ -542,8 +548,8 @@ impl RvApp {
     ///
     /// A window that a script drives shows the error and stays open. Each other window
     /// closes, and the Devices window shows the error.
-    fn open_failed(&mut self, device_id: i64, text: String, now: Instant) {
-        let Some(index) = self.window_index(device_id) else {
+    fn open_failed(&mut self, tag: WindowTag, text: String, now: Instant) {
+        let Some(index) = self.tag_index(tag) else {
             return;
         };
         if self.windows[index].has_script() {
@@ -566,8 +572,13 @@ impl RvApp {
         let first = self.first_window.take();
         let is_first = first.is_some();
         let first = first.unwrap_or_default();
-        let mut window = DeviceWindow::new(DeviceWindowOptions {
+        self.last_open_id += 1;
+        let tag = WindowTag {
             device_id,
+            open_id: self.last_open_id,
+        };
+        let mut window = DeviceWindow::new(DeviceWindowOptions {
+            tag,
             device_name,
             is_first,
             size: first.size,
@@ -582,17 +593,17 @@ impl RvApp {
             window.set_adapter(adapter.clone());
         }
         self.windows.push(window);
-        self.controller.open(device_id, options);
+        self.controller.open(tag, options);
     }
 
     fn attach_session(
         &mut self,
-        device_id: i64,
+        tag: WindowTag,
         session: Session,
         facts: Option<DeviceFacts>,
         now: Instant,
     ) {
-        let Some(index) = self.window_index(device_id) else {
+        let Some(index) = self.tag_index(tag) else {
             return;
         };
         if let (Some(hook), Some(account)) = (self.on_session.as_ref(), self.controller.account()) {
@@ -618,19 +629,20 @@ impl RvApp {
         }
         window.stop_feeder();
         if let Some(session) = window.session() {
-            self.closed_session(session.clone());
+            self.closed_session(window.tag(), session.clone());
         }
         window
     }
 
-    /// Close `session` in the background, and keep it for the close at exit.
-    fn closed_session(&mut self, session: Session) {
+    /// Close `session` of the window `tag` in the background, and keep it for the close at
+    /// exit.
+    fn closed_session(&mut self, tag: WindowTag, session: Session) {
         self.outcome
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .closed
             .push(session.clone());
-        self.controller.close(session);
+        self.controller.close(tag, session);
     }
 
     fn expire_message(&mut self, now: Instant) {
@@ -845,14 +857,14 @@ impl RvApp {
                 |ui, _class| window.show(ui, &env, now),
             );
             if output.close {
-                closed.push(window.device_id());
+                closed.push(window.tag());
             }
             if output.close_all {
                 self.close_all_requested = true;
             }
         }
-        for device_id in closed {
-            if let Some(index) = self.window_index(device_id) {
+        for tag in closed {
+            if let Some(index) = self.tag_index(tag) {
                 self.remove_window(index);
             }
         }
@@ -954,8 +966,12 @@ impl eframe::App for RvApp {
 impl RvApp {
     /// Add a device window with no session for a test.
     fn add_test_window(&mut self, device_id: i64, device_name: &str) {
+        self.last_open_id += 1;
         self.windows.push(DeviceWindow::new(DeviceWindowOptions {
-            device_id,
+            tag: WindowTag {
+                device_id,
+                open_id: self.last_open_id,
+            },
             device_name: device_name.to_owned(),
             remote: self.window_defaults.remote,
             mute: self.window_defaults.mute,
@@ -1834,7 +1850,6 @@ fn draw_dialog_modal(
             modal.inner.1
         }
         Dialog::Snapshot {
-            device_id,
             name,
             error,
             needs_focus,
@@ -1895,7 +1910,6 @@ fn draw_dialog_modal(
                             ui.ctx().request_repaint();
                         } else {
                             event = Some(DialogEvent::Snapshot {
-                                device_id: *device_id,
                                 name: trimmed.to_owned(),
                             });
                         }
@@ -4119,7 +4133,7 @@ fn first_zip_path<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathB
 /// Return the line of the close dialog for the device window of `name`.
 fn quit_line(name: &str, view: Option<&SessionView>) -> String {
     let Some(view) = view else {
-        return format!("{name}: the open stops.");
+        return format!("{name}: the session still opens. Roku Vision closes it after the open.");
     };
     if view.state.is_end() {
         return format!("{name}: the session ended.");
@@ -4950,7 +4964,10 @@ mod tests {
             "box-a: the session ended."
         );
 
-        assert_eq!(super::quit_line("box-a", None), "box-a: the open stops.");
+        assert_eq!(
+            super::quit_line("box-a", None),
+            "box-a: the session still opens. Roku Vision closes it after the open."
+        );
     }
 
     #[test]
@@ -6414,7 +6431,6 @@ mod tests {
                     (
                         "Snapshot",
                         super::Dialog::Snapshot {
-                            device_id: 1,
                             name: String::from("clean-home"),
                             error: None,
                             needs_focus: false,
@@ -6676,7 +6692,6 @@ mod tests {
         crate::fonts::install(&ctx_snap);
         crate::theme::install(&ctx_snap);
         let mut snapshot = super::Dialog::Snapshot {
-            device_id: 9,
             name: String::from("dev-ready"),
             error: None,
             needs_focus: true,
@@ -6701,7 +6716,7 @@ mod tests {
         out.textures_delta.clear();
         assert!(matches!(
             snap_event,
-            Some(super::DialogEvent::Snapshot { device_id: 9, ref name }) if name == "dev-ready"
+            Some(super::DialogEvent::Snapshot { ref name }) if name == "dev-ready"
         ));
     }
 
@@ -6950,7 +6965,6 @@ mod tests {
         crate::theme::install(&ctx_enter);
         let mut translator = InputTranslator::new(KeyMap::default());
         let mut dialog = Some(super::Dialog::Snapshot {
-            device_id: 5,
             name: String::from("state-a"),
             error: None,
             needs_focus: true,
@@ -7140,7 +7154,6 @@ mod tests {
         crate::fonts::install(&ctx_esc_focus);
         crate::theme::install(&ctx_esc_focus);
         let mut snap_focus = super::Dialog::Snapshot {
-            device_id: 3,
             name: String::from("draft"),
             error: None,
             needs_focus: true,
@@ -7446,7 +7459,6 @@ mod tests {
         crate::fonts::install(&ctx_cancel);
         crate::theme::install(&ctx_cancel);
         let mut snap_cancel = super::Dialog::Snapshot {
-            device_id: 9,
             name: String::from("do-not-save"),
             error: None,
             needs_focus: true,
@@ -7507,7 +7519,6 @@ mod tests {
         crate::fonts::install(&ctx_reopen);
         crate::theme::install(&ctx_reopen);
         let mut snap1 = super::Dialog::Snapshot {
-            device_id: 7,
             name: String::new(),
             error: None,
             needs_focus: true,
@@ -7534,7 +7545,6 @@ mod tests {
         out.textures_delta.clear();
 
         let mut snap2 = super::Dialog::Snapshot {
-            device_id: 7,
             name: String::new(),
             error: None,
             needs_focus: true,
@@ -7589,7 +7599,6 @@ mod tests {
         );
         out.textures_delta.clear();
         let mut snap3 = super::Dialog::Snapshot {
-            device_id: 7,
             name: String::new(),
             error: None,
             needs_focus: true,
@@ -8083,7 +8092,6 @@ mod tests {
 
         // Open Snapshot, submit on Enter, and confirm zero Select leak on close or release.
         app.windows[0].dialog = Some(super::Dialog::Snapshot {
-            device_id: 5,
             name: String::from("clean-state"),
             error: None,
             needs_focus: true,

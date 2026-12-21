@@ -19,7 +19,7 @@ use super::{
 };
 use crate::audio::{AudioControl, AudioOutput, OutputState};
 use crate::controller::{
-    Controller, FrameSink, InputHandle, UiMsg, spawn_frame_feeder, spawn_input_worker,
+    Controller, FrameSink, InputHandle, UiMsg, WindowTag, spawn_frame_feeder, spawn_input_worker,
 };
 use crate::keymap::{InputCommand, InputTranslator, KeyMap};
 use crate::layout::{MIN_WINDOW, PanelSide, default_window_size, fit_aspect, is_compact_width};
@@ -38,8 +38,8 @@ use crate::video::VideoTexture;
 /// The options of a new device window.
 #[derive(Debug, Default)]
 pub(super) struct DeviceWindowOptions {
-    /// The ID of the device of the window.
-    pub(super) device_id: i64,
+    /// The device of the window, and the ID of the open of the window.
+    pub(super) tag: WindowTag,
     /// The name of the device, for the window title until the session opens.
     pub(super) device_name: String,
     /// `true` for the first device window of the process.
@@ -92,7 +92,7 @@ pub(super) struct WindowOutput {
 
 /// The state of one session: the video, the sound, the keys, the dialogs, and the messages.
 pub(super) struct DeviceWindow {
-    device_id: i64,
+    tag: WindowTag,
     device_name: String,
     is_first: bool,
     viewport_id: egui::ViewportId,
@@ -159,10 +159,14 @@ impl DeviceWindow {
             builder = builder.with_window_level(egui::WindowLevel::AlwaysOnTop);
         }
         Self {
-            device_id: options.device_id,
+            tag: options.tag,
             device_name: options.device_name,
             is_first: options.is_first,
-            viewport_id: egui::ViewportId::from_hash_of(("rv-device-window", options.device_id)),
+            viewport_id: egui::ViewportId::from_hash_of((
+                "rv-device-window",
+                options.tag.device_id,
+                options.tag.open_id,
+            )),
             builder,
             focus_requested: false,
             panel_side: options.remote,
@@ -207,7 +211,12 @@ impl DeviceWindow {
 
     /// Return the ID of the device of this window.
     pub(super) fn device_id(&self) -> i64 {
-        self.device_id
+        self.tag.device_id
+    }
+
+    /// Return the tag of this window, for the results of the controller.
+    pub(super) fn tag(&self) -> WindowTag {
+        self.tag
     }
 
     /// Return the name of the device of this window.
@@ -511,14 +520,14 @@ impl DeviceWindow {
                 }
                 ScriptAction::SaveStill(path) => {
                     if let Some(session) = self.session.clone() {
-                        controller.still_to(session, path);
+                        controller.still_to(self.tag, session, path);
                     } else {
                         self.script_file_done = Some(Err(String::from("no open session")));
                         request_repaint = true;
                     }
                 }
                 ScriptAction::WindowShot(path) => {
-                    let device_id = self.device_id;
+                    let tag = self.tag;
                     let tx = controller.sender();
                     let notify = controller.notify();
                     ctx.request_screenshot(move |image| {
@@ -530,7 +539,7 @@ impl DeviceWindow {
                                     format!("cannot write {}: {err}", path.display())
                                 })
                             });
-                        let _ = tx.send(UiMsg::ScriptFile { device_id, result });
+                        let _ = tx.send(UiMsg::ScriptFile { tag, result });
                         notify();
                     });
                 }
@@ -781,7 +790,6 @@ impl DeviceWindow {
                 }
                 PanelAction::Snapshot => {
                     self.dialog = Some(Dialog::Snapshot {
-                        device_id: view.device_id,
                         name: String::new(),
                         error: None,
                         needs_focus: true,
@@ -789,7 +797,8 @@ impl DeviceWindow {
                 }
                 PanelAction::Still => {
                     if let Some(session) = self.session.clone() {
-                        env.controller.still(session, env.still_dir.to_path_buf());
+                        env.controller
+                            .still(self.tag, session, env.still_dir.to_path_buf());
                     }
                 }
                 PanelAction::Stop => {
@@ -892,7 +901,8 @@ impl DeviceWindow {
             return;
         };
         if let Some(session) = self.session.clone() {
-            env.controller.sideload_install(session, path, password);
+            env.controller
+                .sideload_install(self.tag, session, path, password);
         }
     }
 
@@ -912,7 +922,8 @@ impl DeviceWindow {
                     if let (Some(session), Some(password)) =
                         (self.session.clone(), env.dev_password.cloned())
                     {
-                        env.controller.sideload_install(session, path, password);
+                        env.controller
+                            .sideload_install(self.tag, session, path, password);
                     }
                 }
                 DialogEvent::SideloadRemove => {
@@ -920,17 +931,17 @@ impl DeviceWindow {
                     if let (Some(session), Some(password)) =
                         (self.session.clone(), env.dev_password.cloned())
                     {
-                        env.controller.sideload_delete(session, password);
+                        env.controller.sideload_delete(self.tag, session, password);
                     }
                 }
-                DialogEvent::Snapshot { device_id, name } => {
+                DialogEvent::Snapshot { name, .. } => {
                     self.dialog = None;
-                    env.controller.snapshot(device_id, name);
+                    env.controller.snapshot(self.tag, name);
                 }
                 DialogEvent::StopSession => {
                     self.dialog = None;
                     if let Some(session) = self.session.clone() {
-                        env.controller.stop(session);
+                        env.controller.stop(self.tag, session);
                     }
                 }
                 DialogEvent::Open { .. } | DialogEvent::CreateDevice(_) | DialogEvent::CloseAll => {

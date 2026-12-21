@@ -245,29 +245,41 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
         .clear();
     let outcome = gui_result?;
 
+    // An open that did not end before the exit gives a session that no window took.
+    let mut sessions = outcome.sessions;
+    let pending = outcome.opens.pending();
+    if pending > 0 && !output.is_json() {
+        let _ = writeln!(
+            io::stderr(),
+            "Waiting for {pending} device open(s) to end ..."
+        );
+    }
+    sessions.extend(runtime.block_on(outcome.opens.finish()));
+
     if !output.is_json() {
-        for session in &outcome.sessions {
+        for session in &sessions {
             if let Some(run_id) = close_may_stop_run(&session.status()) {
                 let _ = writeln!(io::stderr(), "Stopping run {run_id} ...");
             }
         }
     }
-    let results = runtime.block_on(close_all(outcome.sessions));
-    let close = outcome
+    let first_index = outcome
         .session
-        .map(|session| runtime.block_on(session.close(DEFAULT_CLOSE)));
+        .as_ref()
+        .and_then(|first| sessions.iter().position(|session| session.same_as(first)));
+    let results = runtime.block_on(close_all(sessions));
     // Stop each local API host before a close error ends `open`.
     runtime.block_on(hosts.finish(HOST_FINISH_LIMIT));
-    let mut closes = Vec::with_capacity(results.len());
-    for (name, result) in results {
-        let close_outcome = result?;
+    let (close, closes, failures) = split_closes(results, first_index);
+    for (_, close_outcome) in &closes {
         output.notices(&close_outcome.notices);
-        closes.push((name, close_outcome));
     }
-    let close = close.transpose()?;
 
     let open_output = OpenOutput::new(close, closes, outcome.stats, outcome.script);
     output.result(&open_output)?;
+    if let Some(err) = close_failure_error(failures) {
+        return Err(err);
+    }
 
     if let Some(report) = &open_output.script
         && !report.ok
@@ -359,16 +371,8 @@ fn spawn_signal_task(
                 "the window did not close after the signal; the program closes each session"
             );
         }
-        let first = sessions.first().cloned();
-        let closes: Vec<(String, CloseOutcome)> = close_all(sessions)
-            .await
-            .into_iter()
-            .filter_map(|(name, result)| result.ok().map(|outcome| (name, outcome)))
-            .collect();
-        let close = match first {
-            Some(session) => session.close(DEFAULT_CLOSE).await.ok(),
-            None => None,
-        };
+        let first_index = (!sessions.is_empty()).then_some(0);
+        let (close, closes, _) = split_closes(close_all(sessions).await, first_index);
         hosts.finish(HOST_FINISH_LIMIT).await;
         let output = Output::new(json);
         let _ = output.result(&OpenOutput::new(
@@ -388,6 +392,48 @@ type SessionSlot = Arc<std::sync::Mutex<Vec<Session>>>;
 const DEFAULT_CLOSE: CloseOptions = CloseOptions {
     stop: StopChoice::Default,
 };
+
+/// The close results of [`close_all`]: the result of the first device window, each result
+/// that worked, and each failure.
+type SplitCloses = (
+    Option<CloseOutcome>,
+    Vec<(String, CloseOutcome)>,
+    Vec<(String, Error)>,
+);
+
+/// Split `results` into the close of the first device window at `first_index`, each close
+/// that worked, and each close that failed. Keep the sequence of `results`.
+fn split_closes(
+    results: Vec<(String, Result<CloseOutcome>)>,
+    first_index: Option<usize>,
+) -> SplitCloses {
+    let mut close = None;
+    let mut closes = Vec::with_capacity(results.len());
+    let mut failures = Vec::new();
+    for (index, (name, result)) in results.into_iter().enumerate() {
+        match result {
+            Ok(outcome) => {
+                if Some(index) == first_index {
+                    close = Some(outcome.clone());
+                }
+                closes.push((name, outcome));
+            }
+            Err(err) => failures.push((name, err)),
+        }
+    }
+    (close, closes, failures)
+}
+
+/// Return one error that names each device with a failed close, or `None`.
+fn close_failure_error(failures: Vec<(String, Error)>) -> Option<Error> {
+    let kind = failures.first()?.1.kind();
+    let text = failures
+        .iter()
+        .map(|(name, err)| format!("cannot close the session of '{name}': {}", err.message()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Error::new(kind, text))
+}
 
 /// Close each session in `sessions` at the same time, with the stop rules.
 ///
@@ -541,6 +587,54 @@ mod tests {
             .collect();
         assert_eq!(options.first_actions.press, expected_keys);
         assert_eq!(options.first_actions.text.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn split_closes_keeps_each_result_and_names_each_failure() {
+        let outcome = |device_id, run_id| CloseOutcome {
+            device_id,
+            run_id: Some(run_id),
+            class: Some(RunClassView::Owned),
+            reason: CloseReason::Attached,
+            stop_sent: false,
+            shutdown: false,
+            proof: None,
+            notices: Vec::new(),
+        };
+        let results = vec![
+            (
+                String::from("box-a"),
+                Err(rv_engine::Error::new(
+                    rv_engine::ErrorKind::Unavailable,
+                    "the stop timed out",
+                )),
+            ),
+            (String::from("box-b"), Ok(outcome(2, 10))),
+            (String::from("box-c"), Ok(outcome(3, 11))),
+        ];
+        let (close, closes, failures) = super::split_closes(results, Some(2));
+        assert_eq!(close.map(|c| c.run_id), Some(Some(11)));
+        let names: Vec<&str> = closes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["box-b", "box-c"]);
+        let err = super::close_failure_error(failures).expect("one failure");
+        assert_eq!(err.kind(), rv_engine::ErrorKind::Unavailable);
+        assert_eq!(
+            err.message(),
+            "cannot close the session of 'box-a': the stop timed out"
+        );
+
+        // The first device window failed: no close, and the others stay.
+        let results = vec![
+            (
+                String::from("box-a"),
+                Err(rv_engine::Error::new(rv_engine::ErrorKind::Failed, "x")),
+            ),
+            (String::from("box-b"), Ok(outcome(2, 10))),
+        ];
+        let (close, closes, _) = super::split_closes(results, Some(0));
+        assert!(close.is_none());
+        assert_eq!(closes.len(), 1);
+        assert!(super::close_failure_error(Vec::new()).is_none());
     }
 
     #[test]

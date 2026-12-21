@@ -601,6 +601,11 @@ impl Session {
         })
     }
 
+    /// Return `true` when `self` and `other` are handles of the same session.
+    pub fn same_as(&self, other: &Session) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Close the session with `options`.
     ///
     /// A second call returns a clone of the first outcome.

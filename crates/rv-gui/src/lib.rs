@@ -125,10 +125,40 @@ pub struct GuiOutcome {
     /// come next. The caller closes each session. A session that closed before returns the
     /// same close result again.
     pub sessions: Vec<Session>,
+    /// The opens that did not end before the exit. Call [`PendingOpens::finish`] and close
+    /// each session that it returns.
+    pub opens: PendingOpens,
     /// Collected frame and adapter stats for the window run.
     pub stats: WindowStatsView,
     /// Report of the window script, when a script ran.
     pub script: Option<ScriptReport>,
+}
+
+/// The opens of a device window that can end after the window closes.
+///
+/// No device window takes the session of such an open. Thus the caller closes it.
+#[derive(Default)]
+pub struct PendingOpens(pub(crate) Arc<controller::OpenRegistry>);
+
+impl PendingOpens {
+    /// Return the count of opens that did not end.
+    pub fn pending(&self) -> usize {
+        self.0.pending()
+    }
+
+    /// Wait for each open to end. Return each session that no device window took, in the
+    /// sequence of the opens.
+    pub async fn finish(self) -> Vec<Session> {
+        self.0.finish().await
+    }
+}
+
+impl fmt::Debug for PendingOpens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingOpens")
+            .field("pending", &self.pending())
+            .finish()
+    }
 }
 
 /// Open the Devices window and run it until the user closes it.

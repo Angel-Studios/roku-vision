@@ -1088,7 +1088,6 @@ fn kittest_all_modals_pass_accessibility_in_dark_and_light_at_default_and_min() 
                     needs_focus: true,
                 },
                 Dialog::Snapshot {
-                    device_id: 1,
                     name: String::new(),
                     error: None,
                     needs_focus: true,
@@ -1600,6 +1599,82 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
     });
     harness.run();
     harness.check_accessibility();
+}
+
+#[test]
+fn kittest_late_results_of_a_closed_window_skip_the_new_window_of_the_device() {
+    use crate::controller::{UiMsg, WindowTag};
+
+    let rt = test_runtime();
+    let inputs = test_inputs(&rt, None, None);
+    // A device window with no session shows a wait spinner, so this test steps a fixed count
+    // of frames.
+    let mut harness = Harness::builder()
+        .with_size(vec2(1280.0, 720.0))
+        .build_eframe(move |cc| {
+            let outcome = Arc::new(Mutex::new(OutcomeSlot::default()));
+            let mut app = RvApp::new(cc, inputs, WindowOptions::default(), outcome);
+            // The first window of device 7 closes before its open ends. Then a second
+            // window of device 7 opens.
+            app.add_test_window(7, "box-a");
+            app.close_device_window(7);
+            app.add_test_window(7, "box-a");
+            app
+        });
+    harness.run_steps(2);
+    let old = WindowTag {
+        device_id: 7,
+        open_id: 1,
+    };
+    let new = WindowTag {
+        device_id: 7,
+        open_id: 2,
+    };
+    assert_eq!(harness.state().windows.len(), 1);
+    assert_eq!(harness.state().windows[0].tag(), new);
+
+    let tx = harness.state().controller.sender();
+    let failed = |text: &str| rv_engine::Error::new(rv_engine::ErrorKind::Failed, text);
+    tx.send(UiMsg::Opened {
+        tag: old,
+        result: Err(failed("late open failure")),
+        facts: None,
+    })
+    .expect("send");
+    tx.send(UiMsg::StillSaved {
+        tag: old,
+        result: Err(failed("late still")),
+    })
+    .expect("send");
+    tx.send(UiMsg::Closed {
+        tag: old,
+        result: Err(failed("late close")),
+    })
+    .expect("send");
+    harness.run_steps(2);
+
+    // The new window stays, and it shows no result of the old open.
+    assert_eq!(harness.state().windows.len(), 1);
+    assert!(harness.state().windows[0].message.is_none());
+    assert_eq!(
+        harness.state().message.as_ref().map(|m| m.text.as_str()),
+        Some("Device 7: late close")
+    );
+
+    // A result of the new open goes to the new window.
+    tx.send(UiMsg::Closed {
+        tag: new,
+        result: Err(failed("own close")),
+    })
+    .expect("send");
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().windows[0]
+            .message
+            .as_ref()
+            .map(|m| m.text.as_str()),
+        Some("own close")
+    );
 }
 
 /// Build the inputs of a window for the RCE stand-in at `standin`, with no video.

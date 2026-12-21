@@ -43,42 +43,52 @@ pub(crate) enum UiMsg {
         result: Result<DeviceView>,
     },
     Opened {
-        device_id: i64,
+        tag: WindowTag,
         result: Result<Session>,
         facts: Option<DeviceFacts>,
     },
     StillSaved {
-        device_id: i64,
+        tag: WindowTag,
         result: Result<PathBuf>,
     },
     Sideload {
-        device_id: i64,
+        tag: WindowTag,
         result: Result<SideloadView>,
     },
     SnapshotSaved {
-        device_id: i64,
+        tag: WindowTag,
         result: Result<SnapshotView>,
     },
     Closed {
-        device_id: i64,
+        tag: WindowTag,
         result: Result<CloseOutcome>,
     },
     ScriptFile {
-        device_id: i64,
+        tag: WindowTag,
         result: std::result::Result<(), String>,
     },
 }
 
+/// The device window that asked for an operation: the device, and the open of the window.
+///
+/// Each device window has its own open ID. Thus a result of an earlier window of the same
+/// device does not go to a newer window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WindowTag {
+    pub(crate) device_id: i64,
+    pub(crate) open_id: u64,
+}
+
 impl UiMsg {
-    /// Return the device ID of a result for a session, or `None` for each other message.
-    pub(crate) fn device_id(&self) -> Option<i64> {
+    /// Return the window tag of a result for a session, or `None` for each other message.
+    pub(crate) fn tag(&self) -> Option<WindowTag> {
         match self {
-            Self::Opened { device_id, .. }
-            | Self::StillSaved { device_id, .. }
-            | Self::Sideload { device_id, .. }
-            | Self::SnapshotSaved { device_id, .. }
-            | Self::Closed { device_id, .. }
-            | Self::ScriptFile { device_id, .. } => Some(*device_id),
+            Self::Opened { tag, .. }
+            | Self::StillSaved { tag, .. }
+            | Self::Sideload { tag, .. }
+            | Self::SnapshotSaved { tag, .. }
+            | Self::Closed { tag, .. }
+            | Self::ScriptFile { tag, .. } => Some(*tag),
             Self::LoggedIn(_)
             | Self::Devices(_)
             | Self::DeviceCreated(_)
@@ -88,12 +98,49 @@ impl UiMsg {
     }
 }
 
+/// The opens of the controller: the task of each open, and each session that no device
+/// window took.
+#[derive(Default)]
+pub(crate) struct OpenRegistry {
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    unclaimed: Mutex<Vec<(u64, Session)>>,
+}
+
+impl OpenRegistry {
+    /// Return the count of opens that did not end.
+    pub(crate) fn pending(&self) -> usize {
+        lock(&self.tasks)
+            .iter()
+            .filter(|task| !task.is_finished())
+            .count()
+    }
+
+    /// Wait for each open to end. Then return each session that no device window took, in
+    /// the sequence of the opens.
+    pub(crate) async fn finish(&self) -> Vec<Session> {
+        let tasks = std::mem::take(&mut *lock(&self.tasks));
+        for task in tasks {
+            let _ = task.await;
+        }
+        let mut unclaimed = std::mem::take(&mut *lock(&self.unclaimed));
+        unclaimed.sort_by_key(|(open_id, _)| *open_id);
+        unclaimed.into_iter().map(|(_, session)| session).collect()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The async launcher that runs engine operations for the UI thread.
 pub(crate) struct Controller {
     runtime: Handle,
     account: Option<Arc<Account>>,
     tx: Sender<UiMsg>,
     notify: Notify,
+    opens: Arc<OpenRegistry>,
 }
 
 impl Controller {
@@ -110,6 +157,7 @@ impl Controller {
                 account,
                 tx,
                 notify,
+                opens: Arc::default(),
             },
             rx,
         )
@@ -219,17 +267,31 @@ impl Controller {
         });
     }
 
-    /// Open a session on the device `device_id`.
+    /// Return the opens of this controller.
+    pub(crate) fn opens(&self) -> Arc<OpenRegistry> {
+        Arc::clone(&self.opens)
+    }
+
+    /// Record that a device window took the session of the open `open_id`.
+    pub(crate) fn claim(&self, open_id: u64) {
+        lock(&self.opens.unclaimed).retain(|(id, _)| *id != open_id);
+    }
+
+    /// Open a session for the device window `tag`.
     ///
-    /// Read the device facts for the status line after the open succeeds.
-    pub(crate) fn open(&self, device_id: i64, options: SessionOptions) {
+    /// Read the device facts for the status line after the open succeeds. The session stays
+    /// in [`OpenRegistry`] until [`Self::claim`], so the exit can close a session that no
+    /// window took.
+    pub(crate) fn open(&self, tag: WindowTag, options: SessionOptions) {
         let account = self.account.clone();
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
-        self.runtime.spawn(async move {
+        let opens = Arc::clone(&self.opens);
+        let task = self.runtime.spawn(async move {
             let (result, facts) = match account {
                 Some(account) => match Session::open(Arc::clone(&account), options).await {
                     Ok(session) => {
+                        lock(&opens.unclaimed).push((tag.open_id, session.clone()));
                         let id_text = session.status().device_id.to_string();
                         let facts = account
                             .device(&id_text)
@@ -242,23 +304,15 @@ impl Controller {
                 },
                 None => (Err(no_account_error()), None),
             };
-            send_msg(
-                &tx,
-                &notify,
-                UiMsg::Opened {
-                    device_id,
-                    result,
-                    facts,
-                },
-            );
+            send_msg(&tx, &notify, UiMsg::Opened { tag, result, facts });
         });
+        lock(&self.opens.tasks).push(task);
     }
 
     /// Render a PNG still from `session`.
     ///
     /// Write the PNG bytes into `dir` and send the file path.
-    pub(crate) fn still(&self, session: Session, dir: PathBuf) {
-        let device_id = session.status().device_id;
+    pub(crate) fn still(&self, tag: WindowTag, session: Session, dir: PathBuf) {
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
@@ -285,15 +339,14 @@ impl Controller {
                 Ok(path)
             }
             .await;
-            send_msg(&tx, &notify, UiMsg::StillSaved { device_id, result });
+            send_msg(&tx, &notify, UiMsg::StillSaved { tag, result });
         });
     }
 
     /// Render a PNG still from `session` and write the bytes to `path`.
     ///
     /// Send the write result in [`UiMsg::ScriptFile`].
-    pub(crate) fn still_to(&self, session: Session, path: PathBuf) {
-        let device_id = session.status().device_id;
+    pub(crate) fn still_to(&self, tag: WindowTag, session: Session, path: PathBuf) {
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
@@ -313,15 +366,20 @@ impl Controller {
                 Ok(())
             }
             .await;
-            send_msg(&tx, &notify, UiMsg::ScriptFile { device_id, result });
+            send_msg(&tx, &notify, UiMsg::ScriptFile { tag, result });
         });
     }
 
     /// Read the ZIP archive at `path`.
     ///
     /// Install the archive on `session` with `password`.
-    pub(crate) fn sideload_install(&self, session: Session, path: PathBuf, password: Secret) {
-        let device_id = session.status().device_id;
+    pub(crate) fn sideload_install(
+        &self,
+        tag: WindowTag,
+        session: Session,
+        path: PathBuf,
+        password: Secret,
+    ) {
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
@@ -337,55 +395,53 @@ impl Controller {
                 session.sideload_install(archive, &password).await
             }
             .await;
-            send_msg(&tx, &notify, UiMsg::Sideload { device_id, result });
+            send_msg(&tx, &notify, UiMsg::Sideload { tag, result });
         });
     }
 
     /// Remove the developer channel from `session`.
-    pub(crate) fn sideload_delete(&self, session: Session, password: Secret) {
-        let device_id = session.status().device_id;
+    pub(crate) fn sideload_delete(&self, tag: WindowTag, session: Session, password: Secret) {
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
             let result = session.sideload_delete(&password).await;
-            send_msg(&tx, &notify, UiMsg::Sideload { device_id, result });
+            send_msg(&tx, &notify, UiMsg::Sideload { tag, result });
         });
     }
 
-    /// Save a named snapshot on `device_id`.
-    pub(crate) fn snapshot(&self, device_id: i64, name: String) {
+    /// Save a named snapshot on the device of `tag`.
+    pub(crate) fn snapshot(&self, tag: WindowTag, name: String) {
         let account = self.account.clone();
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
             let result = match account {
                 Some(account) => {
-                    let id_text = device_id.to_string();
+                    let id_text = tag.device_id.to_string();
                     account.create_snapshot(&id_text, &name, None).await
                 }
                 None => Err(no_account_error()),
             };
-            send_msg(&tx, &notify, UiMsg::SnapshotSaved { device_id, result });
+            send_msg(&tx, &notify, UiMsg::SnapshotSaved { tag, result });
         });
     }
 
     /// Close `session` with an explicit stop request.
-    pub(crate) fn stop(&self, session: Session) {
-        self.close_with(session, StopChoice::Stop { force: false });
+    pub(crate) fn stop(&self, tag: WindowTag, session: Session) {
+        self.close_with(tag, session, StopChoice::Stop { force: false });
     }
 
     /// Close `session` with the stop rules of the program: stop an owned run only.
-    pub(crate) fn close(&self, session: Session) {
-        self.close_with(session, StopChoice::Default);
+    pub(crate) fn close(&self, tag: WindowTag, session: Session) {
+        self.close_with(tag, session, StopChoice::Default);
     }
 
-    fn close_with(&self, session: Session, stop: StopChoice) {
-        let device_id = session.status().device_id;
+    fn close_with(&self, tag: WindowTag, session: Session, stop: StopChoice) {
         let tx = self.tx.clone();
         let notify = Arc::clone(&self.notify);
         self.runtime.spawn(async move {
             let result = session.close(CloseOptions { stop }).await;
-            send_msg(&tx, &notify, UiMsg::Closed { device_id, result });
+            send_msg(&tx, &notify, UiMsg::Closed { tag, result });
         });
     }
 }
@@ -654,6 +710,14 @@ mod tests {
     const DEV_PASSWORD: &str = "made-up-dev-password";
     const FOREIGN_USER_ID: &str = "00000000-0000-4000-8000-000000000099";
 
+    /// The tag of the first device window of `device_id`.
+    fn window_tag(device_id: i64) -> WindowTag {
+        WindowTag {
+            device_id,
+            open_id: 1,
+        }
+    }
+
     fn account_options(standin: &RceStandIn, journal_path: PathBuf) -> AccountOptions {
         let url = Url::parse(&standin.base_url()).expect("stand-in URL");
         AccountOptions {
@@ -750,19 +814,27 @@ mod tests {
             let (notify, notify_count) = counting_notify();
             let (controller, rx) = Controller::new(Handle::current(), Some(account), notify);
 
-            controller.open(id, session_options("box-1", false));
+            controller.open(window_tag(id), session_options("box-1", false));
 
             let (session, facts) = match recv_msg(&rx).await {
-                UiMsg::Opened {
-                    device_id,
-                    result,
-                    facts,
-                } => {
-                    assert_eq!(device_id, id);
+                UiMsg::Opened { tag, result, facts } => {
+                    assert_eq!(tag, window_tag(id));
                     (result.expect("session opened"), facts)
                 }
                 other => panic!("expected Opened, got {other:?}"),
             };
+
+            // No window took the session yet, so the registry gives it for the exit.
+            let opens = controller.opens();
+            let unclaimed = opens.finish().await;
+            assert_eq!(unclaimed.len(), 1);
+            assert!(unclaimed[0].same_as(&session));
+            assert_eq!(opens.pending(), 0);
+
+            // After a claim, the registry gives no session.
+            lock(&opens.unclaimed).push((1, session.clone()));
+            controller.claim(1);
+            assert!(opens.finish().await.is_empty());
             assert!(notify_count.load(Ordering::Acquire) >= 1);
             assert_eq!(session.status().device_id, id);
             let facts = facts.expect("device facts present");
@@ -1072,13 +1144,13 @@ mod tests {
             let (controller, rx) = Controller::new(Handle::current(), Some(account), notify);
             let stop_path = format!("/api/v1/devices/{id}/stop");
 
-            controller.stop(session);
+            controller.stop(window_tag(id), session);
             wait_until(|| standin.request_count("POST", &stop_path) == 1).await;
             standin.advance(id);
 
             let outcome = match recv_msg(&rx).await {
-                UiMsg::Closed { device_id, result } => {
-                    assert_eq!(device_id, id);
+                UiMsg::Closed { tag, result } => {
+                    assert_eq!(tag, window_tag(id));
                     result.expect("stop closed")
                 }
                 other => panic!("expected Closed, got {other:?}"),
@@ -1187,25 +1259,25 @@ mod tests {
                 other => panic!("expected DeviceForOpen Auth error, got {other:?}"),
             }
 
-            controller.open(5, session_options("box-1", false));
+            controller.open(window_tag(5), session_options("box-1", false));
             match recv_msg(&rx).await {
                 UiMsg::Opened {
-                    device_id: 5,
+                    tag,
                     result: Err(err),
                     facts: None,
-                } => {
+                } if tag == window_tag(5) => {
                     assert_eq!(err.kind(), ErrorKind::Auth);
                     assert_eq!(err.message(), NO_ACCOUNT_MESSAGE);
                 }
                 other => panic!("expected Opened Auth error, got {other:?}"),
             }
 
-            controller.snapshot(7, String::from("snap-1"));
+            controller.snapshot(window_tag(7), String::from("snap-1"));
             match recv_msg(&rx).await {
                 UiMsg::SnapshotSaved {
-                    device_id: 7,
+                    tag,
                     result: Err(err),
-                } => {
+                } if tag == window_tag(7) => {
                     assert_eq!(err.kind(), ErrorKind::Auth);
                     assert_eq!(err.message(), NO_ACCOUNT_MESSAGE);
                 }
@@ -1238,13 +1310,13 @@ mod tests {
             assert_eq!(created.name, "box-new");
             let id = created.id;
 
-            controller.snapshot(id, String::from("dev-mode"));
+            controller.snapshot(window_tag(id), String::from("dev-mode"));
             match recv_msg(&rx).await {
                 UiMsg::SnapshotSaved {
-                    device_id,
+                    tag,
                     result: Ok(snap),
                 } => {
-                    assert_eq!(device_id, id);
+                    assert_eq!(tag, window_tag(id));
                     assert_eq!(snap.name.as_deref(), Some("dev-mode"));
                 }
                 other => panic!("expected SnapshotSaved, got {other:?}"),
@@ -1276,12 +1348,12 @@ mod tests {
                 slot.changed().await.expect("slot open");
             }
 
-            controller.still(session.clone(), dir.path().to_path_buf());
+            controller.still(window_tag(id), session.clone(), dir.path().to_path_buf());
             let still_path = match recv_msg(&rx).await {
                 UiMsg::StillSaved {
-                    device_id,
+                    tag,
                     result: Ok(path),
-                } if device_id == id => path,
+                } if tag == window_tag(id) => path,
                 other => panic!("expected StillSaved, got {other:?}"),
             };
             let bytes = fs::read(&still_path).expect("read still file");
@@ -1289,21 +1361,26 @@ mod tests {
 
             let zip_path = dir.path().join("channel.zip");
             fs::write(&zip_path, b"PK\x03\x04made-up-archive").expect("write zip");
-            controller.sideload_install(session.clone(), zip_path, Secret::new(DEV_PASSWORD));
+            controller.sideload_install(
+                window_tag(id),
+                session.clone(),
+                zip_path,
+                Secret::new(DEV_PASSWORD),
+            );
             match recv_msg(&rx).await {
                 UiMsg::Sideload {
-                    device_id,
+                    tag,
                     result: Ok(view),
-                } if device_id == id => assert_eq!(view.outcome, SideloadResult::Installed),
+                } if tag == window_tag(id) => assert_eq!(view.outcome, SideloadResult::Installed),
                 other => panic!("expected Sideload Installed, got {other:?}"),
             }
 
-            controller.sideload_delete(session.clone(), Secret::new(DEV_PASSWORD));
+            controller.sideload_delete(window_tag(id), session.clone(), Secret::new(DEV_PASSWORD));
             match recv_msg(&rx).await {
                 UiMsg::Sideload {
-                    device_id,
+                    tag,
                     result: Ok(view),
-                } if device_id == id => assert_eq!(view.outcome, SideloadResult::Deleted),
+                } if tag == window_tag(id) => assert_eq!(view.outcome, SideloadResult::Deleted),
                 other => panic!("expected Sideload Deleted, got {other:?}"),
             }
 

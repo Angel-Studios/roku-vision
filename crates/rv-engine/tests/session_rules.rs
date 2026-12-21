@@ -170,6 +170,8 @@ async fn rule_1_start_sends_max_runtime() {
             .expect("open 10m");
         let body2 = last_post_json(&standin, &format!("/api/v1/devices/{id2}/start"));
         assert_eq!(body2["max_runtime"], 600);
+        assert!(s2.same_as(&s2.clone()));
+        assert!(!s2.same_as(&s1));
         let _ = close_and_shutdown(&standin, id2, &s2, CloseOptions::default()).await;
     })
     .await
