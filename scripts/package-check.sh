@@ -153,7 +153,7 @@ if ! scripts/package.sh macos \
     --no-sign; then
     fail "scripts/package.sh macos failed"
 fi
-if ! python3 - "${out_root}/macos/Roku Vision.app" "${version}" <<'EOF'
+if ! python3 - "${out_root}/macos/Roku Vision.app" "${version}" "${repo_root}/crates/rv-gui/assets/fonts/OFL.txt" <<'EOF'
 import os
 import plistlib
 import sys
@@ -161,6 +161,7 @@ from pathlib import Path
 
 app_dir = Path(sys.argv[1])
 version = sys.argv[2]
+ofl_src = Path(sys.argv[3])
 
 required_files = [
     "Contents/Info.plist",
@@ -169,12 +170,16 @@ required_files = [
     "Contents/Resources/roku-vision.icns",
     "Contents/Resources/LICENSE-MIT",
     "Contents/Resources/LICENSE-APACHE",
+    "Contents/Resources/FONT-LICENSE-OFL-1.1.txt",
     "Contents/Resources/README.md",
 ]
 for rel in required_files:
     path = app_dir / rel
     if not path.is_file():
         sys.exit(f"absent file in macOS bundle: {rel}")
+
+if (app_dir / "Contents/Resources/FONT-LICENSE-OFL-1.1.txt").read_bytes() != ofl_src.read_bytes():
+    sys.exit("FONT-LICENSE-OFL-1.1.txt in macOS bundle does not match assets/fonts/OFL.txt")
 
 bin_path = app_dir / "Contents/MacOS/roku-vision"
 if not os.access(bin_path, os.X_OK):
@@ -232,13 +237,14 @@ if ! scripts/package.sh windows \
     fail "scripts/package.sh windows failed"
 fi
 win_zip="${out_root}/windows/roku-vision-${version}-windows-x86_64.zip"
-if ! python3 - "${win_zip}" "${version}" <<'EOF'
+if ! python3 - "${win_zip}" "${version}" "${repo_root}/crates/rv-gui/assets/fonts/OFL.txt" <<'EOF'
 import sys
 import zipfile
 from pathlib import Path
 
 zip_path = Path(sys.argv[1])
 version = sys.argv[2]
+ofl_src = Path(sys.argv[3])
 prefix = f"roku-vision-{version}-windows-x86_64"
 
 if not zip_path.is_file():
@@ -249,6 +255,7 @@ expected = {
     f"{prefix}/roku-vision-window.exe",
     f"{prefix}/LICENSE-MIT",
     f"{prefix}/LICENSE-APACHE",
+    f"{prefix}/FONT-LICENSE-OFL-1.1.txt",
     f"{prefix}/README.md",
     f"{prefix}/THIRD-PARTY-LICENSES.html",
 }
@@ -267,6 +274,9 @@ with zipfile.ZipFile(zip_path) as zf:
                 sys.exit(f"unexpected folder in zip: {name}")
             continue
         files.append(name)
+    ofl_entry = f"{prefix}/FONT-LICENSE-OFL-1.1.txt"
+    if ofl_entry in files and zf.read(ofl_entry) != ofl_src.read_bytes():
+        sys.exit("FONT-LICENSE-OFL-1.1.txt in Windows zip does not match assets/fonts/OFL.txt")
 
 if len(files) != len(set(files)):
     sys.exit("zip holds duplicate file entries")

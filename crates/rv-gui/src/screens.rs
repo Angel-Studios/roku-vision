@@ -15,6 +15,52 @@ pub const TOKEN_STEPS: &str = "\
 3. Make a new token. Copy it.\n\
 4. Paste the token in the field below, then click \"Check and save\".";
 
+/// Parse numbered lines from [`TOKEN_STEPS`] into `(number, text)` pairs.
+pub fn token_step_lines() -> Vec<(&'static str, &'static str)> {
+    TOKEN_STEPS
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed.split_once(". ")
+        })
+        .collect()
+}
+
+/// Count of devices in each state for the devices header.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceSummary {
+    /// Total number of devices.
+    pub total: usize,
+    /// Count of devices in the `running` state.
+    pub running: usize,
+    /// Count of devices in the `pending` state.
+    pub pending: usize,
+    /// Count of devices in the `shutdown` state.
+    pub shutdown: usize,
+    /// Count of devices in another state.
+    pub other: usize,
+}
+
+/// Count devices in each state from live `devices` rows.
+pub fn device_summary(devices: &[DeviceView]) -> DeviceSummary {
+    let mut summary = DeviceSummary {
+        total: devices.len(),
+        ..DeviceSummary::default()
+    };
+    for device in devices {
+        match device.status {
+            DeviceState::Running => summary.running += 1,
+            DeviceState::Pending => summary.pending += 1,
+            DeviceState::Shutdown => summary.shutdown += 1,
+            DeviceState::Other => summary.other += 1,
+        }
+    }
+    summary
+}
+
 /// Active screen of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -713,6 +759,62 @@ mod tests {
         assert!(
             TOKEN_STEPS
                 .contains("4. Paste the token in the field below, then click \"Check and save\".")
+        );
+        assert_eq!(
+            token_step_lines(),
+            vec![
+                ("1", "Open the RCE web UI in a browser and sign in."),
+                (
+                    "2",
+                    "Open the page for personal access tokens in the settings of your account.",
+                ),
+                ("3", "Make a new token. Copy it."),
+                (
+                    "4",
+                    "Paste the token in the field below, then click \"Check and save\".",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn device_summary_counts_each_state() {
+        assert_eq!(device_summary(&[]), DeviceSummary::default());
+
+        let devices = vec![
+            device(1, "off-box", DeviceState::Shutdown, Some("16.1.4"), None),
+            device(
+                2,
+                "owned-box",
+                DeviceState::Running,
+                None,
+                Some(active_run(11, RunClassView::Owned)),
+            ),
+            device(
+                3,
+                "user-box",
+                DeviceState::Pending,
+                Some("16.1.4"),
+                Some(active_run(12, RunClassView::User)),
+            ),
+            device(
+                4,
+                "foreign-box",
+                DeviceState::Running,
+                Some("16.1.4"),
+                Some(active_run(13, RunClassView::Foreign)),
+            ),
+            device(5, "other-box", DeviceState::Other, None, None),
+        ];
+        assert_eq!(
+            device_summary(&devices),
+            DeviceSummary {
+                total: 5,
+                running: 2,
+                pending: 1,
+                shutdown: 1,
+                other: 1,
+            }
         );
     }
 

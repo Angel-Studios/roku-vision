@@ -4,6 +4,8 @@
 mod app;
 pub mod audio;
 mod controller;
+pub mod fonts;
+pub mod icons;
 pub mod keymap;
 pub mod layout;
 pub mod panel;
@@ -11,6 +13,7 @@ pub mod screens;
 pub mod script;
 pub mod stats;
 pub mod status;
+pub mod theme;
 mod video;
 
 use std::fmt;
