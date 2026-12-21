@@ -1718,6 +1718,21 @@ fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
         .begin_open(box_a, String::from("box-a"), again);
     assert_eq!(harness.state().windows.len(), 2);
 
+    // The device list reads the new runs, and each device with a window has a Show button.
+    step_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "two Show buttons",
+        |h| h.query_all_by_role_and_label(Role::Button, "Show").count() == 2,
+    );
+    harness
+        .query_all_by_role_and_label(Role::Button, "Show")
+        .next()
+        .expect("a Show button")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(harness.state().windows.len(), 2);
+
     // A remote button of one window sends its key to the device of that window only.
     let keys_before = standin.keys(box_a).len() + standin.keys(box_b).len();
     harness
@@ -1747,4 +1762,15 @@ fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
     });
     assert_eq!(standin.device_status(box_a), "shutdown");
     assert!(session_ready(&harness, box_b));
+
+    // The device list reads the stop. box-a has a Start button again, and box-b keeps Show.
+    step_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "list after close",
+        |h| {
+            h.query_all_by_role_and_label(Role::Button, "Show").count() == 1
+                && h.query_by_role_and_label(Role::Button, "Start").is_some()
+        },
+    );
 }

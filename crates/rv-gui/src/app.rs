@@ -62,6 +62,7 @@ const SIDELOAD_INPUT_ID: &str = "rv-sideload-path-input";
 const SNAPSHOT_INPUT_ID: &str = "rv-snapshot-name-input";
 const NO_DEV_PASSWORD_NOTICE: &str = "No developer password is set. Pass --dev-password-file or set RCE_DEV_PASSWORD before a sideload.";
 const DEVICES_BUTTON_TOOLTIP: &str = "Show the Devices window";
+const SHOW_BUTTON_TOOLTIP: &str = "Show the window of this device";
 const SIDELOAD_HELPER: &str = "Enter a .zip file path. You can also drop a .zip file on the video.";
 
 /// Shared output slot filled by [`RvApp`] and read by [`crate::run`].
@@ -126,6 +127,7 @@ enum DeviceClick {
     Start(DeviceView),
     Attach(DeviceView),
     AttachWithApproval(DeviceView),
+    Show(i64),
 }
 
 enum DialogEvent {
@@ -388,6 +390,7 @@ impl RvApp {
                     facts,
                 } => match result {
                     Ok(session) => {
+                        self.refresh_devices();
                         if self.window_index(device_id).is_some() {
                             self.attach_session(device_id, session, facts, now);
                         } else {
@@ -402,6 +405,9 @@ impl RvApp {
                 | UiMsg::SnapshotSaved { .. }
                 | UiMsg::Closed { .. }
                 | UiMsg::ScriptFile { .. }) => {
+                    if matches!(msg, UiMsg::Closed { .. }) {
+                        self.refresh_devices();
+                    }
                     let index = msg.device_id().and_then(|id| self.window_index(id));
                     match (index, msg) {
                         (Some(index), msg) => self.windows[index].handle_msg(msg, now),
@@ -412,6 +418,14 @@ impl RvApp {
                     }
                 }
             }
+        }
+    }
+
+    /// Read the device list again, unless a read is in progress.
+    fn refresh_devices(&mut self) {
+        if !self.devices_loading {
+            self.devices_loading = true;
+            self.controller.load_devices();
         }
     }
 
@@ -623,6 +637,7 @@ impl RvApp {
             .message
             .as_ref()
             .map(|msg| (msg.text.as_str(), msg.is_error));
+        let open_ids: Vec<i64> = self.windows.iter().map(DeviceWindow::device_id).collect();
         let output = draw_devices_screen_panel(
             ui,
             &self.devices,
@@ -630,12 +645,12 @@ impl RvApp {
             self.devices_loading,
             self.devices_error.as_deref(),
             message,
+            &open_ids,
         );
 
         if output.refresh {
             self.devices_error = None;
-            self.devices_loading = true;
-            self.controller.load_devices();
+            self.refresh_devices();
         }
         if output.open_new {
             self.dialog = Some(Dialog::NewDevice {
@@ -666,6 +681,11 @@ impl RvApp {
                         false,
                     );
                     self.begin_open(device.id, device.name, options);
+                }
+                DeviceClick::Show(device_id) => {
+                    if let Some(index) = self.window_index(device_id) {
+                        self.windows[index].request_focus();
+                    }
                 }
                 DeviceClick::AttachWithApproval(device) => {
                     let options = build_session_options(
@@ -2282,6 +2302,7 @@ fn draw_devices_screen_panel(
     devices_loading: bool,
     devices_error: Option<&str>,
     message: Option<(&str, bool)>,
+    open_ids: &[i64],
 ) -> DevicesScreenOutput {
     let mut click: Option<DeviceClick> = None;
     let mut refresh = false;
@@ -2637,7 +2658,7 @@ fn draw_devices_screen_panel(
                         return;
                     }
 
-                    let rows = device_rows(devices);
+                    let rows = device_rows(devices, open_ids);
                     let avail_h = ui.available_height().max(88.0);
                     let card_resp = theme::surface_card(ui.ctx())
                         .inner_margin(egui::Margin::same(1))
@@ -2885,6 +2906,28 @@ fn draw_devices_screen_panel(
                                                                         device.clone(),
                                                                     ),
                                                                 );
+                                                            }
+                                                        }
+                                                        RowAction::Show => {
+                                                            let btn =
+                                                                theme::secondary_button_sized(
+                                                                    ui,
+                                                                    "Show",
+                                                                    egui::vec2(
+                                                                        action_w,
+                                                                        theme::COMPACT_CONTROL_HEIGHT,
+                                                                    ),
+                                                                )
+                                                                .on_hover_text(
+                                                                    SHOW_BUTTON_TOOLTIP,
+                                                                );
+                                                            #[cfg(test)]
+                                                            {
+                                                                action_rects.push(btn.rect);
+                                                            }
+                                                            if btn.clicked() {
+                                                                click =
+                                                                    Some(DeviceClick::Show(device.id));
                                                             }
                                                         }
                                                         RowAction::None => {
@@ -5657,7 +5700,13 @@ mod tests {
                 for _ in 0..4 {
                     let mut out = ctx.run_ui(raw.clone(), |ui| {
                         last_out = Some(super::draw_devices_screen_panel(
-                            ui, &devices, true, false, None, None,
+                            ui,
+                            &devices,
+                            true,
+                            false,
+                            None,
+                            None,
+                            &[],
                         ));
                     });
                     out.textures_delta.clear();
@@ -5731,6 +5780,7 @@ mod tests {
                             false,
                             None,
                             None,
+                            &[],
                         ));
                     });
                     out.textures_delta.clear();
@@ -5754,6 +5804,7 @@ mod tests {
                         true,
                         Some("Network timeout."),
                         None,
+                        &[],
                     );
                     assert!(p.table_rect.is_none());
                     assert!(p.header_left_max_x <= p.header_right_min_x + 0.5);
@@ -5770,6 +5821,7 @@ mod tests {
                         false,
                         Some("Network timeout."),
                         None,
+                        &[],
                     );
                     assert!(p.table_rect.is_none());
                     assert!(p.empty_new_device_rect.is_none());
@@ -5808,6 +5860,7 @@ mod tests {
                         false,
                         None,
                         Some(("Created device 'qa-box'.", false)),
+                        &[],
                     );
                     assert!(p.table_rect.is_none());
                     assert!(p.error_retry_rect.is_none());
@@ -5839,6 +5892,7 @@ mod tests {
                     false,
                     Some("Network timeout."),
                     None,
+                    &[],
                 );
                 retry_center = p
                     .error_retry_rect
@@ -5871,6 +5925,7 @@ mod tests {
                         false,
                         Some("Network timeout."),
                         None,
+                        &[],
                     );
                     retried |= p.refresh;
                 },
@@ -5897,7 +5952,15 @@ mod tests {
                     ..RawInput::default()
                 },
                 |ui| {
-                    let p = super::draw_devices_screen_panel(ui, &devices, true, false, None, None);
+                    let p = super::draw_devices_screen_panel(
+                        ui,
+                        &devices,
+                        true,
+                        false,
+                        None,
+                        None,
+                        &[],
+                    );
                     action_centers = p.action_rects.iter().map(|r| r.center()).collect();
                     refresh_center = p.refresh_rect.center();
                     new_center = p.new_device_rect.center();
@@ -5926,7 +5989,13 @@ mod tests {
                     },
                     |ui| {
                         result = Some(super::draw_devices_screen_panel(
-                            ui, &devices, true, loading, None, None,
+                            ui,
+                            &devices,
+                            true,
+                            loading,
+                            None,
+                            None,
+                            &[],
                         ));
                     },
                 );
@@ -7476,8 +7545,15 @@ mod tests {
                     ..RawInput::default()
                 },
                 |ui| {
-                    let p =
-                        super::draw_devices_screen_panel(ui, &app.devices, true, false, None, None);
+                    let p = super::draw_devices_screen_panel(
+                        ui,
+                        &app.devices,
+                        true,
+                        false,
+                        None,
+                        None,
+                        &[],
+                    );
                     new_btn_pos = p.new_device_rect.center();
                 },
             );
