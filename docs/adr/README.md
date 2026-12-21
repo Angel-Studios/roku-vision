@@ -13,3 +13,4 @@ the decision of an accepted record.
 - [0002: The font licenses of the window](0002-window-font-licenses.md) (`Accepted`)
 - [0003: The package script and the window launcher crate](0003-package-script-and-launcher.md) (`Accepted`)
 - [0004: Build the Windows tests on Linux](0004-windows-tests-cross-build.md) (`Accepted`)
+- [0005: One window for each device](0005-window-for-each-device.md) (`Proposed`)
