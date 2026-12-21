@@ -27,8 +27,8 @@ use crate::screens::{
 use crate::script::{ScriptReport, ScriptRunner};
 use crate::stats::{AdapterView, WindowStatsView};
 use crate::status::{
-    DeviceFacts, HELP_TEXT, close_text, format_clock, format_cost, state_label, status_line,
-    video_label,
+    DeviceFacts, HELP_TEXT, close_may_stop_run, close_text, format_clock, format_cost, state_label,
+    status_line, video_label,
 };
 use crate::theme;
 use crate::{GuiInputs, GuiOutcome, SessionHook, WindowOptions};
@@ -69,14 +69,21 @@ const SIDELOAD_HELPER: &str = "Enter a .zip file path. You can also drop a .zip 
 #[derive(Default)]
 pub(crate) struct OutcomeSlot {
     pub(crate) session: Option<Session>,
+    /// The sessions of the device windows that closed, in the sequence of the close.
+    pub(crate) closed: Vec<Session>,
+    /// The sessions of the device windows that are open.
+    pub(crate) open: Vec<Session>,
     pub(crate) stats: WindowStatsView,
     pub(crate) script: Option<ScriptReport>,
 }
 
 impl OutcomeSlot {
     pub(crate) fn take(&mut self) -> GuiOutcome {
+        let mut sessions = std::mem::take(&mut self.closed);
+        sessions.append(&mut self.open);
         GuiOutcome {
             session: self.session.take(),
+            sessions,
             stats: std::mem::take(&mut self.stats),
             script: self.script.take(),
         }
@@ -403,7 +410,7 @@ impl RvApp {
                             self.attach_session(device_id, session, facts, now);
                         } else {
                             // The window of this device closed before the open ended.
-                            self.controller.close(session);
+                            self.closed_session(session);
                         }
                     }
                     Err(err) => self.open_failed(device_id, err.message().to_owned(), now),
@@ -586,9 +593,19 @@ impl RvApp {
         }
         window.stop_feeder();
         if let Some(session) = window.session() {
-            self.controller.close(session.clone());
+            self.closed_session(session.clone());
         }
         window
+    }
+
+    /// Close `session` in the background, and keep it for the close at exit.
+    fn closed_session(&mut self, session: Session) {
+        self.outcome
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .closed
+            .push(session.clone());
+        self.controller.close(session);
     }
 
     fn expire_message(&mut self, now: Instant) {
@@ -769,7 +786,7 @@ impl RvApp {
             .iter()
             .map(|window| {
                 let view = window.view();
-                stops_run |= view.as_ref().is_some_and(run_stops_at_close);
+                stops_run |= view.as_ref().and_then(close_may_stop_run).is_some();
                 quit_line(window.title_name(view.as_ref()), view.as_ref())
             })
             .collect();
@@ -816,8 +833,18 @@ impl RvApp {
         }
     }
 
-    /// Publish the session, the stats, and the script report of the first device window.
+    /// Publish the session, the stats, and the script report of the first device window,
+    /// and the sessions of each open device window.
     fn publish_outcome(&mut self, include_stats: bool) {
+        let open: Vec<Session> = self
+            .windows
+            .iter()
+            .filter_map(|window| window.session().cloned())
+            .collect();
+        self.outcome
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .open = open;
         if let Some(window) = self.windows.iter().find(|window| window.is_first()) {
             publish_window(
                 &self.outcome,
@@ -4064,11 +4091,6 @@ fn first_zip_path<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathB
         .map(Path::to_path_buf)
 }
 
-/// Return `true` when a close with the default stop rules stops the run of `view`.
-fn run_stops_at_close(view: &SessionView) -> bool {
-    !view.state.is_end() && !view.attached && !view.keep_running && view.run_id.is_some()
-}
-
 /// Return the line of the close dialog for the device window of `name`.
 fn quit_line(name: &str, view: Option<&SessionView>) -> String {
     let Some(view) = view else {
@@ -4079,7 +4101,9 @@ fn quit_line(name: &str, view: Option<&SessionView>) -> String {
     }
     match view.run_id {
         None => format!("{name}: no run."),
-        Some(run_id) if run_stops_at_close(view) => format!("{name}: run {run_id} stops."),
+        Some(run_id) if close_may_stop_run(view).is_some() => {
+            format!("{name}: run {run_id} stops.")
+        }
         Some(run_id) if view.attached => {
             format!("{name}: run {run_id} continues, because Roku Vision did not start it.")
         }
@@ -4842,32 +4866,32 @@ mod tests {
             notices: Vec::new(),
         };
         let owned = view(Some(41), false, false, SessionState::Ready);
-        assert!(super::run_stops_at_close(&owned));
+
         assert_eq!(
             super::quit_line("box-a", Some(&owned)),
             "box-a: run 41 stops."
         );
 
         let attached = view(Some(42), true, false, SessionState::Ready);
-        assert!(!super::run_stops_at_close(&attached));
+
         assert_eq!(
             super::quit_line("box-a", Some(&attached)),
             "box-a: run 42 continues, because Roku Vision did not start it."
         );
 
         let kept = view(Some(43), false, true, SessionState::Ready);
-        assert!(!super::run_stops_at_close(&kept));
+
         assert_eq!(
             super::quit_line("box-a", Some(&kept)),
             "box-a: run 43 continues, because of --keep-running."
         );
 
         let no_run = view(None, false, false, SessionState::Ready);
-        assert!(!super::run_stops_at_close(&no_run));
+
         assert_eq!(super::quit_line("box-a", Some(&no_run)), "box-a: no run.");
 
         let ended = view(Some(44), false, false, SessionState::Closed);
-        assert!(!super::run_stops_at_close(&ended));
+
         assert_eq!(
             super::quit_line("box-a", Some(&ended)),
             "box-a: the session ended."

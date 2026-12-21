@@ -1669,13 +1669,12 @@ fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
     let dir = TempDir::new().expect("temp dir must build");
     let inputs = standin_inputs(&rt, &standin, &dir);
 
+    let outcome = Arc::new(Mutex::new(OutcomeSlot::default()));
+    let app_outcome = Arc::clone(&outcome);
     let mut harness = Harness::builder()
         .with_size(vec2(1280.0, 720.0))
         .with_max_steps(8)
-        .build_eframe(move |cc| {
-            let outcome = Arc::new(Mutex::new(OutcomeSlot::default()));
-            RvApp::new(cc, inputs, WindowOptions::default(), outcome)
-        });
+        .build_eframe(move |cc| RvApp::new(cc, inputs, WindowOptions::default(), app_outcome));
     step_until(&mut harness, Duration::from_secs(10), "devices load", |h| {
         h.state().devices_loaded && h.state().devices.len() == 2
     });
@@ -1805,6 +1804,16 @@ fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
     assert!(harness.state().close_all_requested);
     let root_commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
     assert!(root_commands.contains(&egui::ViewportCommand::Close));
+
+    // The outcome holds the first session, and each session in the sequence of the close.
+    let gui_outcome = outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let device_of = |session: &rv_engine::Session| session.status().device_id;
+    assert_eq!(gui_outcome.session.as_ref().map(device_of), Some(box_a));
+    let order: Vec<i64> = gui_outcome.sessions.iter().map(device_of).collect();
+    assert_eq!(order, vec![box_a, box_b]);
 }
 
 /// Send a close request of the native Devices window for one frame, as the close button

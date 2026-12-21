@@ -113,8 +113,13 @@ pub struct WindowOptions {
 /// Values returned by [`run`] after the window closes.
 #[derive(Debug)]
 pub struct GuiOutcome {
-    /// The session of the window, when one opened. The caller closes it.
+    /// The session of the first device window, when one opened.
     pub session: Option<Session>,
+    /// Each session of the run, in the sequence of the close. The sessions of the device
+    /// windows that closed come first. The sessions of the windows that were open at exit
+    /// come next. The caller closes each session. A session that closed before returns the
+    /// same close result again.
+    pub sessions: Vec<Session>,
     /// Collected frame and adapter stats for the window run.
     pub stats: WindowStatsView,
     /// Report of the window script, when a script ran.
