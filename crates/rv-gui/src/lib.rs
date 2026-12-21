@@ -92,6 +92,11 @@ fn presence_label(is_set: bool) -> fmt::Arguments<'static> {
 }
 
 /// Window geometry, panel side, stats, and script options for [`run`].
+///
+/// When [`GuiInputs::open`] names a device, the geometry, the stats, and the script go to
+/// the first device window. Else the geometry goes to the Devices window, and the stats
+/// and the script go to the first device window that the user opens. `remote` and `mute`
+/// go to each device window.
 #[derive(Debug, Default)]
 pub struct WindowOptions {
     /// Initial inner size in logical points. `None` uses `default_window_size(remote)`.
@@ -126,14 +131,26 @@ pub struct GuiOutcome {
     pub script: Option<ScriptReport>,
 }
 
-/// Open the window and run it until the user closes it.
+/// Open the Devices window and run it until the user closes it.
 ///
 /// Call this function on the main thread (macOS needs it). The runtime of `inputs`
 /// runs the engine calls.
 pub fn run(inputs: GuiInputs, window: WindowOptions) -> rv_engine::Result<GuiOutcome> {
-    let inner_size = window
+    // With a device to open, the geometry options go to the first device window.
+    let root = if inputs.open.is_some() {
+        WindowOptions::default()
+    } else {
+        WindowOptions {
+            size: window.size,
+            position: window.position,
+            always_on_top: window.always_on_top,
+            remote: window.remote,
+            ..WindowOptions::default()
+        }
+    };
+    let inner_size = root
         .size
-        .unwrap_or_else(|| default_window_size(window.remote));
+        .unwrap_or_else(|| default_window_size(root.remote));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(BASE_TITLE)
         .with_app_id(WINDOW_APP_ID)
@@ -142,10 +159,10 @@ pub fn run(inputs: GuiInputs, window: WindowOptions) -> rv_engine::Result<GuiOut
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
-    if let Some(position) = window.position {
+    if let Some(position) = root.position {
         viewport = viewport.with_position(position);
     }
-    if window.always_on_top {
+    if root.always_on_top {
         viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnTop);
     }
 

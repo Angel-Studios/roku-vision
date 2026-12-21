@@ -172,8 +172,35 @@ struct WindowDefaults {
 /// The settings that only the first device window gets.
 #[derive(Debug, Default)]
 struct FirstWindow {
+    size: Option<[f32; 2]>,
+    position: Option<[f32; 2]>,
+    always_on_top: bool,
     stats_interval: Option<Duration>,
     script: Option<crate::script::Script>,
+}
+
+impl FirstWindow {
+    /// Take the settings of the first device window from `window`.
+    ///
+    /// The geometry goes to the first device window only when `open` names a device.
+    /// Else the Devices window uses it.
+    fn new(window: WindowOptions, has_open: bool) -> Self {
+        if has_open {
+            Self {
+                size: window.size,
+                position: window.position,
+                always_on_top: window.always_on_top,
+                stats_interval: window.stats_interval,
+                script: window.script,
+            }
+        } else {
+            Self {
+                stats_interval: window.stats_interval,
+                script: window.script,
+                ..Self::default()
+            }
+        }
+    }
 }
 
 /// Main `eframe` application: the Devices window and one window for each device.
@@ -244,6 +271,7 @@ impl RvApp {
         };
         let has_account = account.is_some();
         let screen = first_screen(has_account);
+        let has_open = inputs.open.is_some();
         let (controller, rx) = Controller::new(inputs.runtime.clone(), account, notify);
         let token_store: Arc<dyn TokenStore> = Arc::from(inputs.token_store);
 
@@ -267,11 +295,8 @@ impl RvApp {
                 remote: window.remote,
                 mute: window.mute,
             },
-            first_window: Some(FirstWindow {
-                stats_interval: window.stats_interval,
-                script: window.script,
-            }),
             stats_interval: window.stats_interval,
+            first_window: Some(FirstWindow::new(window, has_open)),
             adapter: None,
             message: None,
             focus_requested: false,
@@ -545,9 +570,9 @@ impl RvApp {
             device_id,
             device_name,
             is_first,
-            size: None,
-            position: None,
-            always_on_top: false,
+            size: first.size,
+            position: first.position,
+            always_on_top: first.always_on_top,
             remote: self.window_defaults.remote,
             mute: self.window_defaults.mute,
             stats_interval: first.stats_interval,
@@ -4840,6 +4865,34 @@ mod tests {
 
         let no_zip = [Path::new("/tmp/a.txt"), Path::new("/tmp/b")];
         assert_eq!(first_zip_path(no_zip), None);
+    }
+
+    #[test]
+    fn first_window_gets_the_geometry_only_for_a_device_to_open() {
+        let options = || crate::WindowOptions {
+            size: Some([900.0, 500.0]),
+            position: Some([10.0, 20.0]),
+            always_on_top: true,
+            stats_interval: Some(std::time::Duration::from_secs(5)),
+            ..crate::WindowOptions::default()
+        };
+        let with_device = super::FirstWindow::new(options(), true);
+        assert_eq!(with_device.size, Some([900.0, 500.0]));
+        assert_eq!(with_device.position, Some([10.0, 20.0]));
+        assert!(with_device.always_on_top);
+        assert_eq!(
+            with_device.stats_interval,
+            Some(std::time::Duration::from_secs(5))
+        );
+
+        let no_device = super::FirstWindow::new(options(), false);
+        assert_eq!(no_device.size, None);
+        assert_eq!(no_device.position, None);
+        assert!(!no_device.always_on_top);
+        assert_eq!(
+            no_device.stats_interval,
+            Some(std::time::Duration::from_secs(5))
+        );
     }
 
     #[test]

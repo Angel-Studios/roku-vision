@@ -43,19 +43,22 @@ pub(crate) struct OpenArgs {
     /// Shared session host options.
     #[command(flatten)]
     pub(crate) host: HostArgs,
-    /// Initial inner window size as `<width>x<height>` (for example `1280x720`).
+    /// Initial inner size as `<width>x<height>` (for example `1280x720`). It applies to the
+    /// device window, or to the Devices window when no device is set.
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_window_size)]
     pub(crate) window: Option<[f32; 2]>,
-    /// Initial window position as `<x>,<y>` (for example `100,50`).
+    /// Initial position as `<x>,<y>` (for example `100,50`). It applies to the device
+    /// window, or to the Devices window when no device is set.
     #[arg(long, value_name = "X,Y", value_parser = parse_position)]
     pub(crate) position: Option<[f32; 2]>,
-    /// Keep the window above other windows.
+    /// Keep the device window, or the Devices window when no device is set, above other
+    /// windows.
     #[arg(long)]
     pub(crate) always_on_top: bool,
-    /// Side of the remote panel (`right`, `left`, or `hidden`).
+    /// Side of the remote panel in each device window (`right`, `left`, or `hidden`).
     #[arg(long, default_value = "right", value_parser = PanelSide::from_str)]
     pub(crate) remote: PanelSide,
-    /// Start with the sound of the window off.
+    /// Start with the sound of each device window off.
     #[arg(long)]
     pub(crate) mute: bool,
     /// Hidden path to a window script file.
