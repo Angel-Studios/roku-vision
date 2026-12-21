@@ -15,6 +15,10 @@ In the window, the `Sound on` / `Sound off` button and the volume control change
 sound of the window. The option `open --mute` starts with the sound off, and the `V-`,
 `Mute`, and `V+` buttons send keys to the device.
 
+The panel button on the status line hides the remote panel. Click it again to show the
+panel at the same side. The `Remote:` button moves the panel to the right side, to the
+left side, or hides it. The option `open --remote` sets the side at the start.
+
 ## Status
 
 Version 0.1.0 has the four surfaces:

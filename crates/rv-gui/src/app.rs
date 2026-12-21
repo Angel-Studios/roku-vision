@@ -161,6 +161,8 @@ pub(crate) struct RvApp {
     last_stats_publish: Option<Instant>,
     screen: Screen,
     panel_side: PanelSide,
+    /// The side where the remote panel comes back after the user shows it again.
+    shown_side: PanelSide,
     stats_interval: Option<Duration>,
     last_stats_log: Option<Instant>,
     stats: WindowStats,
@@ -262,6 +264,7 @@ impl RvApp {
             last_stats_publish: None,
             screen,
             panel_side: window.remote,
+            shown_side: PanelSide::default(),
             stats_interval: window.stats_interval,
             last_stats_log: None,
             stats: WindowStats::default(),
@@ -1033,6 +1036,7 @@ impl RvApp {
         let output = draw_viewer_status_bar_panel(
             ui,
             &mut self.panel_side,
+            &mut self.shown_side,
             view,
             self.facts.as_ref(),
             viewport_width,
@@ -3464,11 +3468,23 @@ struct StatusBarOutput {
     left_max_x: f32,
     #[cfg(test)]
     devices_rect: egui::Rect,
+    #[cfg(test)]
+    panel_toggle_rect: egui::Rect,
+}
+
+/// Return the tooltip and the accessible name of the remote panel toggle.
+fn panel_toggle_label(side: PanelSide) -> &'static str {
+    if side.is_shown() {
+        "Hide the remote panel"
+    } else {
+        "Show the remote panel"
+    }
 }
 
 fn draw_viewer_status_bar_panel(
     ui: &mut egui::Ui,
     panel_side: &mut PanelSide,
+    shown_side: &mut PanelSide,
     view: Option<&SessionView>,
     facts: Option<&DeviceFacts>,
     viewport_width: f32,
@@ -3483,6 +3499,11 @@ fn draw_viewer_status_bar_panel(
     let mut left_max_x = 0.0_f32;
     #[cfg(test)]
     let mut devices_rect = egui::Rect::NOTHING;
+    #[cfg(test)]
+    let mut panel_toggle_rect = egui::Rect::NOTHING;
+    if panel_side.is_shown() {
+        *shown_side = *panel_side;
+    }
 
     let compact = is_compact_width(viewport_width);
     let pad_x = if compact {
@@ -3533,6 +3554,34 @@ fn draw_viewer_status_bar_panel(
                                     go_devices = true;
                                 }
                             });
+
+                            let toggle_label = panel_toggle_label(*panel_side);
+                            let toggle_icon = match shown_side {
+                                PanelSide::Left => Icon::PanelLeft,
+                                PanelSide::Right | PanelSide::Hidden => Icon::PanelRight,
+                            };
+                            let toggle_btn = theme::icon_button(
+                                ui,
+                                theme::ButtonKind::Secondary,
+                                "",
+                                toggle_label,
+                                egui::vec2(
+                                    theme::COMPACT_CONTROL_HEIGHT,
+                                    theme::COMPACT_CONTROL_HEIGHT,
+                                ),
+                                14.0,
+                                |painter, rect, color| {
+                                    icons::paint_icon(painter, rect, toggle_icon, color);
+                                },
+                            )
+                            .on_hover_text(toggle_label);
+                            #[cfg(test)]
+                            {
+                                panel_toggle_rect = toggle_btn.rect;
+                            }
+                            if toggle_btn.clicked() {
+                                *panel_side = panel_side.toggled(*shown_side);
+                            }
 
                             let remote_label = format!("Remote: {}", panel_side.as_str());
                             if theme::secondary_button_sized(
@@ -3626,6 +3675,8 @@ fn draw_viewer_status_bar_panel(
         left_max_x,
         #[cfg(test)]
         devices_rect,
+        #[cfg(test)]
+        panel_toggle_rect,
     }
 }
 
@@ -5408,6 +5459,7 @@ mod tests {
                     ..RawInput::default()
                 };
                 let mut panel_side = side;
+                let mut shown_side = crate::layout::PanelSide::Right;
                 let mut bar_out = None;
                 let mut hud_out = None;
                 let mut card_rect = None;
@@ -5418,6 +5470,7 @@ mod tests {
                     bar_out = Some(super::draw_viewer_status_bar_panel(
                         ui,
                         &mut panel_side,
+                        &mut shown_side,
                         Some(&view),
                         Some(&facts),
                         win_w,
@@ -5598,6 +5651,7 @@ mod tests {
         let mut devices_center = pos2(0.0, 0.0);
         let bar_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0));
         let mut side = crate::layout::PanelSide::Right;
+        let mut shown = crate::layout::PanelSide::Right;
         let mut init_out = hover_ctx.run_ui(
             RawInput {
                 screen_rect: Some(bar_rect),
@@ -5608,6 +5662,7 @@ mod tests {
                 let bar = super::draw_viewer_status_bar_panel(
                     ui,
                     &mut side,
+                    &mut shown,
                     Some(&view),
                     Some(&facts),
                     640.0,
@@ -5635,6 +5690,7 @@ mod tests {
                     let _ = super::draw_viewer_status_bar_panel(
                         ui,
                         &mut side,
+                        &mut shown,
                         Some(&view),
                         Some(&facts),
                         640.0,
@@ -5650,6 +5706,67 @@ mod tests {
         assert!(
             saw_disabled_tooltip,
             "hovering disabled Devices button must show the stop-first tooltip"
+        );
+
+        // The panel toggle hides the remote panel and shows it again at the last side.
+        let toggle_ctx = egui::Context::default();
+        crate::fonts::install(&toggle_ctx);
+        crate::theme::install(&toggle_ctx);
+        let mut side = crate::layout::PanelSide::Left;
+        let mut shown = crate::layout::PanelSide::Right;
+        let draw_bar = |ctx: &egui::Context,
+                        events: Vec<egui::Event>,
+                        side: &mut crate::layout::PanelSide,
+                        shown: &mut crate::layout::PanelSide|
+         -> egui::Pos2 {
+            let mut center = pos2(0.0, 0.0);
+            let mut bar_frame = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(bar_rect),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    let bar = super::draw_viewer_status_bar_panel(
+                        ui,
+                        side,
+                        shown,
+                        Some(&view),
+                        Some(&facts),
+                        640.0,
+                        false,
+                    );
+                    center = bar.panel_toggle_rect.center();
+                },
+            );
+            bar_frame.textures_delta.clear();
+            center
+        };
+        let mut toggle_center = draw_bar(&toggle_ctx, Vec::new(), &mut side, &mut shown);
+        assert_eq!(shown, crate::layout::PanelSide::Left);
+        for expected_side in [
+            crate::layout::PanelSide::Hidden,
+            crate::layout::PanelSide::Left,
+        ] {
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(toggle_center),
+                    egui::Event::PointerButton {
+                        pos: toggle_center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                toggle_center = draw_bar(&toggle_ctx, events, &mut side, &mut shown);
+            }
+            assert_eq!(side, expected_side, "the panel toggle must change the side");
+            assert_eq!(shown, crate::layout::PanelSide::Left);
+        }
+        assert_eq!(super::panel_toggle_label(side), "Hide the remote panel");
+        assert_eq!(
+            super::panel_toggle_label(crate::layout::PanelSide::Hidden),
+            "Show the remote panel"
         );
     }
 

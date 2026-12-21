@@ -79,6 +79,10 @@ pub enum Icon {
     Moon,
     /// Split circle icon for the system theme.
     System,
+    /// Window icon with a panel at the right side, for the remote panel toggle.
+    PanelRight,
+    /// Window icon with a panel at the left side, for the remote panel toggle.
+    PanelLeft,
 }
 
 impl Icon {
@@ -114,6 +118,8 @@ impl Icon {
         Self::Sun,
         Self::Moon,
         Self::System,
+        Self::PanelRight,
+        Self::PanelLeft,
     ];
 
     /// Return the vector [`Icon`] for `button`.
@@ -198,6 +204,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Sun => paint_sun(&c, painter, stroke),
         Icon::Moon => paint_moon(&c, painter, stroke),
         Icon::System => paint_system(&c, painter, color, stroke),
+        Icon::PanelRight => paint_panel(&c, painter, stroke, 0.64),
+        Icon::PanelLeft => paint_panel(&c, painter, stroke, 0.36),
     }
 }
 
@@ -742,6 +750,17 @@ fn paint_system(c: &Canvas, painter: &Painter, color: Color32, stroke: Stroke) {
     painter.circle_stroke(c.pt(0.50, 0.50), c.len(0.36), stroke);
     let half = c.arc_points(0.50, 0.50, 0.36, FRAC_PI_2, FRAC_PI_2 + PI, 16);
     painter.add(Shape::convex_polygon(half, color, Stroke::NONE));
+}
+
+fn paint_panel(c: &Canvas, painter: &Painter, stroke: Stroke, divider_u: f32) {
+    let radius = (c.size * 0.12).round().clamp(1.0, 4.0) as u8;
+    painter.rect_stroke(
+        c.rect(0.06, 0.16, 0.94, 0.84),
+        CornerRadius::same(radius),
+        stroke,
+        StrokeKind::Middle,
+    );
+    painter.line_segment([c.pt(divider_u, 0.16), c.pt(divider_u, 0.84)], stroke);
 }
 
 #[cfg(test)]

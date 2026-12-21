@@ -91,6 +91,7 @@ state:
 - The video texture and the frame feeder.
 - The sound output and its control.
 - The input worker and the key translator.
+- The side of the remote panel, and the last side that showed the panel.
 - The dialogs "sideload", "snapshot", and "stop".
 
 ### The messages

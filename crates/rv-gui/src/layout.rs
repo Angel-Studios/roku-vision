@@ -34,6 +34,23 @@ impl PanelSide {
         }
     }
 
+    /// Return `true` when the window shows the remote panel at this side.
+    pub fn is_shown(self) -> bool {
+        self != Self::Hidden
+    }
+
+    /// Return the side after the user hides or shows the remote panel.
+    ///
+    /// A shown panel becomes hidden. A hidden panel comes back at `last_shown`,
+    /// or at the right side when `last_shown` is also hidden.
+    pub fn toggled(self, last_shown: Self) -> Self {
+        match (self, last_shown) {
+            (Self::Hidden, Self::Hidden) => Self::Right,
+            (Self::Hidden, side) => side,
+            (Self::Right | Self::Left, _) => Self::Hidden,
+        }
+    }
+
     /// Return the lowercase name of this side.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -316,6 +333,26 @@ mod tests {
         assert_eq!(PanelSide::Right.next(), PanelSide::Left);
         assert_eq!(PanelSide::Left.next(), PanelSide::Hidden);
         assert_eq!(PanelSide::Hidden.next(), PanelSide::Right);
+    }
+
+    #[test]
+    fn panel_side_toggle_hides_and_restores_the_last_side() {
+        assert!(PanelSide::Right.is_shown());
+        assert!(PanelSide::Left.is_shown());
+        assert!(!PanelSide::Hidden.is_shown());
+        for last in [PanelSide::Right, PanelSide::Left, PanelSide::Hidden] {
+            assert_eq!(PanelSide::Right.toggled(last), PanelSide::Hidden);
+            assert_eq!(PanelSide::Left.toggled(last), PanelSide::Hidden);
+        }
+        assert_eq!(
+            PanelSide::Hidden.toggled(PanelSide::Right),
+            PanelSide::Right
+        );
+        assert_eq!(PanelSide::Hidden.toggled(PanelSide::Left), PanelSide::Left);
+        assert_eq!(
+            PanelSide::Hidden.toggled(PanelSide::Hidden),
+            PanelSide::Right
+        );
     }
 
     #[test]
