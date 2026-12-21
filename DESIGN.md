@@ -20,7 +20,7 @@ This keeps an independent open-source identity.
 The window registers `egui::Theme::Dark` and `egui::Theme::Light` natively through `ctx.set_style_of`.
 The default mode is `ThemePreference::System`.
 That mode follows the theme of the operating system and updates the native window titlebar.
-A theme button cycles `System`, `Dark`, and `Light` in the token header, the devices header, and the viewer status bar.
+A theme button cycles `System`, `Dark`, and `Light` in the token header, the devices header, and the status bar of each device window.
 
 ## 2. Color palette and WCAG 2.1 contrast matrix
 
@@ -150,9 +150,11 @@ This stroke width stays sharp on standard and HiDPI displays.
 
 ## 5. Screen and component specifications
 
-### 5.1 Viewer screen
+### 5.1 Device window
 
-The viewer screen holds three regions: the video viewport, the dockable side inspector (`PanelSide::Right`, `Left`, or `Hidden`), and the bottom status bar.
+Each device window is a native window that `egui` shows as an immediate viewport (`DeviceWindow` in `crates/rv-gui/src/app/device_window.rs`).
+The Devices window is the root viewport, and it holds the token setup screen and the devices screen.
+A device window holds three regions: the video viewport, the dockable side inspector (`PanelSide::Right`, `Left`, or `Hidden`), and the bottom status bar.
 
 #### Video viewport
 
@@ -190,7 +192,9 @@ Four sections divide with `1 px` hairlines:
 The left group shows a live status dot, the bold device name, `STB`/`TV` and monospace firmware chips, and a semantic state pill.
 A muted video transport label appears next to the state pill.
 The right group pins the `Geist Mono` runtime clock (`12:34 / 1:00:00`) and the Signal Teal `USD` cost pill (`USD 0.04`).
-Next to them are the theme toggle, the `Remote: <side>` button, and the `Devices` button with `.on_disabled_hover_text(...)`.
+Next to them are the theme toggle, the `Devices` button, the panel toggle, and the `Remote: <side>` button.
+The `Devices` button is always on, and it brings the Devices window to the front.
+The panel toggle hides the inspector, and shows it again at the last side.
 `status_line()` stays intact for tests and accessibility.
 
 #### Overlay HUD banners
@@ -223,21 +227,23 @@ Below the header is a full-width single-elevation table (`10 pt` radius) inside 
 Each row shows a bold name, a compact `stb` or `tv` chip, a status pill with a dot, and `Geist Mono` firmware.
 The run column shows secondary text and an amber caution pill for foreign runs.
 The action column shows solid Signal Teal `Start` for `shutdown` devices or teal-outlined `Attach` for active runs.
+A device with a device window shows a secondary `Show` button that brings that window to the front.
 
 When the device list is empty, a centered empty state shows a monitor-play graphic, short text, and a Signal Teal `"+ New device"` button.
 While the first device list loads, the center area shows a plain spinner.
 
 ### 5.4 Modal dialogs
 
-All six dialogs (`NewDevice`, `Start`, `Approval`, `Sideload`, `Snapshot`, `StopConfirm`) share `theme::modal_frame`.
+All seven dialogs (`NewDevice`, `Start`, `Approval`, `Sideload`, `Snapshot`, `StopConfirm`, `QuitConfirm`) share `theme::modal_frame`.
 The frame uses `20 pt` inner margin, `380` to `460 pt` width, and `12 pt` corner radius.
 Each dialog shows a title header, a `1 px` hairline, an aligned form grid, and a right-aligned `Cancel` / CTA footer.
 
 - `Start` uses full-width `ComboBox` controls so `"Last state (live)"` and `"Firmware of the snapshot"` never clip, and shows a spinner during load.
 - `Sideload` shows an upfront amber notice when `dev_password` is absent.
 - `NewDevice`, `Sideload`, and `Snapshot` focus the primary `TextEdit` when they open and submit valid input on `Enter`.
-- Each dialog handles `should_close()` (`Esc` and backdrop click) and obeys `busy` and `from_initial_open`.
-- `RvApp::ui()` records `dialog_was_open` before it draws a modal and skips `process_viewer_input` when `dialog_was_open || self.dialog.is_some()`.
+- `QuitConfirm` lists each device window and tells which runs stop. Its CTA is a danger button when a run stops.
+- Each dialog handles `should_close()` (`Esc` and backdrop click) and obeys `busy`.
+- `DeviceWindow::draw()` records `dialog_was_open` before it draws a modal and skips `process_viewer_input` when `dialog_was_open || self.dialog.is_some()`.
   This check makes sure `Enter` or `Esc` never leaks to the device when a modal closes.
 
 ### 5.5 Application icon
@@ -294,7 +300,8 @@ The window sets `MIN_WINDOW = [640.0, 400.0]` and adapts across three layout tie
 | `crates/rv-gui/src/screens.rs` | `Screen`, `TOKEN_STEPS`, `DeviceRow`, `StartChoices`, `StartForm`, and form checks |
 | `crates/rv-gui/src/status.rs` | `HELP_TEXT`, `status_line`, `format_clock`, `format_cost`, `runtime_warning`, and `video_area_text` |
 | `crates/rv-gui/src/controller.rs` | Async engine controller, `PendingFrame` with `active_area`, and frame feeder |
-| `crates/rv-gui/src/app.rs` | `RvApp`, Viewer, Token Setup, Devices, and unified modal dialogs |
+| `crates/rv-gui/src/app.rs` | `RvApp`, the Devices window (Token Setup and Devices), the viewports of the device windows, and unified modal dialogs |
+| `crates/rv-gui/src/app/device_window.rs` | `DeviceWindow`: the session, video, sound, keys, script, and dialog of one device window |
 | `crates/rv-engine/src/frame.rs` | Re-export of `ActiveArea`, `AreaRule`, and `detect_active_area` for `rv-gui` |
 | `packaging/icon/roku-vision.svg` | Signal Teal source SVG for `.png`, `.icns`, `.ico`, and `.res` icon assets |
 

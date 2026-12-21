@@ -106,7 +106,7 @@ The workspace pins each version. `cargo deny` permits only licenses that agree w
 | `rv-engine` | The account operations, the session actor, the rules of section 3.3, the timers, the key queue, and the log buffers | The three crates above |
 | `rv-api` | The local HTTP API server, its typed client, and the instance files | `rv-engine` (the server only) |
 | `rv-mcp` | The MCP tools | `rv-api` (the client), `rv-engine` |
-| `rv-gui` | The window | `rv-engine` |
+| `rv-gui` | The Devices window and the device windows | `rv-engine` |
 | `roku-vision` | The binary: the `clap` grammar and the composition | Each crate |
 | `rv-testkit` | Stand-ins for the Core API, the Instance API, Janus, and TURN, with recorded data | Tests only |
 
@@ -122,9 +122,11 @@ The layer rules:
 
 ### 3.2 The processes
 
-A session host is a process that holds one session for one device. `roku-vision open` is
-a host with a window. `roku-vision serve` is a host with no window. A host serves the
-local API on `127.0.0.1` and writes an instance file.
+A session host is a process that holds sessions. `roku-vision open` is a host with
+windows. It holds one session for each device window
+([ADR 0005](adr/0005-window-for-each-device.md)). `roku-vision serve` is a host with no
+window, and it holds one session. A host serves the local API on `127.0.0.1` and writes
+an instance file for each session.
 
 A client is a shell command or `roku-vision mcp`. A client reads the instance file and
 calls the local API. The instance file is `instances/<device id>.json` in the state
@@ -140,7 +142,10 @@ When no host runs, a command still works:
 | `screenshot` | The command opens the video for 3 s to 6 s, saves one frame, and closes |
 | `mcp` | The MCP server starts a host when a tool needs a session |
 
-Two devices need two hosts. Each host has its own window and its own instance file.
+The Devices window of `open` shows the token screen and the device list. It stays open
+while the process runs. Each device window shows one session, and has a **Devices**
+button that brings the Devices window to the front. Thus one `open` host can hold two
+devices, each device in its own window. Two `serve` hosts serve two devices.
 
 ### 3.3 The session
 
@@ -250,7 +255,7 @@ logic that aligns audio with video, because the two paths have almost no delay.
 
 - One queue for each session keeps the key order. The engine sends one request at a time.
 - A press sends `keydown`, and a release sends `keyup`. Thus a held key works.
-- When the window loses focus, it sends `keyup` for each held key.
+- When a device window loses focus, it sends `keyup` for each held key.
 - Each text character becomes `Lit_<character>` with URL encoding.
 
 The keyboard map of the window agrees with the web viewer of Roku:
@@ -458,6 +463,8 @@ The owner made these decisions on 2026-12-18:
 6. A YUV shader in the window.
 7. Code signatures, an installer for Windows, and an automatic update.
 8. One window with more than one device.
+9. Deferred viewports for the device windows, if many windows give too much load on the
+   GPU ([ADR 0005](adr/0005-window-for-each-device.md)).
 
 ## 10. Sources
 

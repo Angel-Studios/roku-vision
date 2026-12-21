@@ -6,14 +6,22 @@ Each user gives their own personal access token for RCE.
 
 The program has four surfaces:
 
-- A window with the device video and a remote panel.
+- A Devices window, and a window for each device with the device video and a remote
+  panel.
 - A shell command line for full use cases.
 - A local HTTP API on the local computer.
 - An MCP server on stdio for agents.
 
-In the window, the `Sound on` / `Sound off` button and the volume control change only the
-sound of the window. The option `open --mute` starts with the sound off, and the `V-`,
-`Mute`, and `V+` buttons send keys to the device.
+The Devices window stays open while the program runs. Click **Start** or **Attach** in
+the device list to open a device in its own window. Each device window has a **Devices**
+button that brings the Devices window to the front. **Show** in the device list brings
+the window of that device to the front. A close of a device window closes its session
+with the stop rules. When device windows are open, a close of the Devices window asks
+first. Then it closes all windows.
+
+In a device window, the `Sound on` / `Sound off` button and the volume control change only
+the sound of that window. The option `open --mute` starts each device window with the
+sound off, and the `V-`, `Mute`, and `V+` buttons send keys to the device.
 
 The panel button on the status line hides the remote panel. Click it again to show the
 panel at the same side. The `Remote:` button moves the panel to the right side, to the
@@ -215,7 +223,7 @@ The default start uses the live snapshot, which is the last state of the device.
 ### Cost
 
 A device costs money for each minute that it runs. The default maximum run time is 60
-minutes. The program stops a device that it started when the window closes. Run
+minutes. The program stops a device that it started when its device window closes. Run
 `roku-vision reap` to list the runs that still run.
 
 ## Use with an agent (MCP)
