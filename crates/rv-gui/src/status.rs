@@ -275,6 +275,18 @@ fn close_reason_name(reason: CloseReason) -> &'static str {
     }
 }
 
+/// Return the run that a close with the default stop rules stops, or `None`.
+///
+/// The close stops a run that the session started, unless `--keep-running` is on or the
+/// session ended.
+pub fn close_may_stop_run(view: &SessionView) -> Option<i64> {
+    if !view.attached && !view.keep_running && !view.state.is_end() {
+        view.run_id
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rv_engine::{DeviceState, Notice, RunClassView, RunProof};
@@ -775,5 +787,44 @@ mod tests {
             ..with_proof
         };
         assert_eq!(close_text(&not_running), "The device does not run.");
+    }
+
+    #[test]
+    fn close_may_stop_run_matches_default_stop_rules() {
+        let mut view = SessionView {
+            device_id: 1,
+            device_name: String::from("player"),
+            run_id: Some(42),
+            class: Some(RunClassView::Owned),
+            attached: false,
+            keep_running: false,
+            state: SessionState::Ready,
+            video: VideoState::Off,
+            max_runtime_secs: Some(600),
+            runtime_secs: Some(10),
+            remaining_secs: Some(590),
+            cost_usd: Some(0.01),
+            idle_stop_secs: None,
+            idle_secs: 0,
+            held_keys: Vec::new(),
+            first_actions: Vec::new(),
+            notices: Vec::new(),
+        };
+        assert_eq!(close_may_stop_run(&view), Some(42));
+
+        view.attached = true;
+        assert_eq!(close_may_stop_run(&view), None);
+
+        view.attached = false;
+        view.keep_running = true;
+        assert_eq!(close_may_stop_run(&view), None);
+
+        view.keep_running = false;
+        view.state = SessionState::Stopped { proof: None };
+        assert_eq!(close_may_stop_run(&view), None);
+
+        view.state = SessionState::Ready;
+        view.run_id = None;
+        assert_eq!(close_may_stop_run(&view), None);
     }
 }

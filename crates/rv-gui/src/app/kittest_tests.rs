@@ -59,6 +59,7 @@ fn test_inputs(
         still_dir: PathBuf::from("."),
         on_session: None,
         cancel: CancellationToken::new(),
+        opens: crate::PendingOpens::default(),
     }
 }
 
@@ -154,10 +155,10 @@ fn build_viewer_harness(
     let init_ctx = egui::Context::default();
     let outcome = Arc::new(Mutex::new(OutcomeSlot::default()));
     let mut app = RvApp::build(&init_ctx, inputs, WindowOptions::default(), outcome);
-    app.screen = Screen::Viewer;
-    app.has_frame = true;
-    app.facts = Some(sample_facts());
-    app.panel_side = PanelSide::Right;
+    app.add_test_window(7, "qa-studio-stb");
+    app.windows[0].has_frame = true;
+    app.windows[0].facts = Some(sample_facts());
+    app.windows[0].panel_side = PanelSide::Right;
 
     let mut harness = Harness::builder()
         .with_size(size)
@@ -313,12 +314,12 @@ fn kittest_viewer_session_actions_reachable_via_scroll_at_min_size() {
             .click();
         harness.run();
         assert!(matches!(
-            harness.state().app.dialog,
+            harness.state().app.windows[0].dialog,
             Some(Dialog::Sideload { .. })
         ));
         harness.key_press(egui::Key::Escape);
         harness.run();
-        assert!(harness.state().app.dialog.is_none());
+        assert!(harness.state().app.windows[0].dialog.is_none());
 
         harness
             .get_by_role_and_label(Role::Button, "Snapshot")
@@ -329,12 +330,12 @@ fn kittest_viewer_session_actions_reachable_via_scroll_at_min_size() {
             .click();
         harness.run();
         assert!(matches!(
-            harness.state().app.dialog,
+            harness.state().app.windows[0].dialog,
             Some(Dialog::Snapshot { .. })
         ));
         harness.key_press(egui::Key::Escape);
         harness.run();
-        assert!(harness.state().app.dialog.is_none());
+        assert!(harness.state().app.windows[0].dialog.is_none());
 
         harness
             .get_by_role_and_label(Role::Button, "Stop")
@@ -343,7 +344,7 @@ fn kittest_viewer_session_actions_reachable_via_scroll_at_min_size() {
         harness.get_by_role_and_label(Role::Button, "Stop").click();
         harness.run();
         assert!(matches!(
-            harness.state().app.dialog,
+            harness.state().app.windows[0].dialog,
             Some(Dialog::StopConfirm { run_id: Some(42) })
         ));
     }
@@ -511,7 +512,7 @@ fn kittest_theme_cycle_renders_cleanly_across_all_screens() {
     );
     let toast_text = "Saved still to /tmp/sample-still.png.";
     let now = viewer_harness.state().now;
-    viewer_harness.state_mut().app.message = Some(TimedMessage {
+    viewer_harness.state_mut().app.windows[0].message = Some(TimedMessage {
         text: String::from(toast_text),
         shown_at: now,
         is_error: false,
@@ -557,7 +558,11 @@ fn kittest_theme_cycle_renders_cleanly_across_all_screens() {
         .get_by_role_and_label(Role::Button, "Hide")
         .click();
     viewer_harness.run();
-    assert!(viewer_harness.state().app.dismissed_warning.is_some());
+    assert!(
+        viewer_harness.state().app.windows[0]
+            .dismissed_warning
+            .is_some()
+    );
     assert!(
         viewer_harness
             .query_by_role_and_label(Role::Button, "Hide")
@@ -608,19 +613,28 @@ fn kittest_theme_cycle_renders_cleanly_across_all_screens() {
         .get_by_role_and_label(Role::Button, "Remote: right")
         .click();
     viewer_harness.run();
-    assert_eq!(viewer_harness.state().app.panel_side, PanelSide::Left);
+    assert_eq!(
+        viewer_harness.state().app.windows[0].panel_side,
+        PanelSide::Left
+    );
     viewer_harness.check_accessibility();
     viewer_harness
         .get_by_role_and_label(Role::Button, "Remote: left")
         .click();
     viewer_harness.run();
-    assert_eq!(viewer_harness.state().app.panel_side, PanelSide::Hidden);
+    assert_eq!(
+        viewer_harness.state().app.windows[0].panel_side,
+        PanelSide::Hidden
+    );
     viewer_harness.check_accessibility();
     viewer_harness
         .get_by_role_and_label(Role::Button, "Remote: hidden")
         .click();
     viewer_harness.run();
-    assert_eq!(viewer_harness.state().app.panel_side, PanelSide::Right);
+    assert_eq!(
+        viewer_harness.state().app.windows[0].panel_side,
+        PanelSide::Right
+    );
 
     // 3b. Viewer at 640x400 with warning HUD and toast passes accessibility in both themes.
     let mut viewer_min = build_viewer_harness(
@@ -631,7 +645,7 @@ fn kittest_theme_cycle_renders_cleanly_across_all_screens() {
         true,
     );
     let min_now = viewer_min.state().now;
-    viewer_min.state_mut().app.message = Some(TimedMessage {
+    viewer_min.state_mut().app.windows[0].message = Some(TimedMessage {
         text: String::from(toast_text),
         shown_at: min_now,
         is_error: false,
@@ -654,7 +668,7 @@ fn kittest_theme_cycle_renders_cleanly_across_all_screens() {
 }
 
 #[test]
-fn kittest_modal_escape_honors_busy_and_from_initial_open() {
+fn kittest_modal_escape_honors_busy_and_approval() {
     let rt = test_runtime();
     let mut harness = build_eframe_harness(
         &rt,
@@ -726,12 +740,11 @@ fn kittest_modal_escape_honors_busy_and_from_initial_open() {
     harness.state_mut().dialog = None;
     harness.run();
 
-    // Approval with from_initial_open=false closes without a screen switch.
+    // Approval closes on Escape, and the device list stays.
     harness.state_mut().screen = Screen::Devices;
     harness.state_mut().dialog = Some(Dialog::Approval {
         device: sample_device(2, "shared-tv", DeviceState::Running, Some(77)),
         options: Box::new(SessionOptions::default()),
-        from_initial_open: false,
     });
     harness.run();
     assert!(
@@ -744,29 +757,12 @@ fn kittest_modal_escape_honors_busy_and_from_initial_open() {
     assert!(harness.state().dialog.is_none());
     assert_eq!(harness.state().screen, Screen::Devices);
 
-    // Approval with from_initial_open=true on Viewer returns to Devices on Escape.
-    // The Viewer placeholder shows a wait spinner until a session opens, so this check steps twice.
-    harness.state_mut().screen = Screen::Viewer;
+    // A backdrop click also closes Approval, and the device list stays.
     harness.state_mut().dialog = Some(Dialog::Approval {
         device: sample_device(2, "shared-tv", DeviceState::Running, Some(77)),
         options: Box::new(SessionOptions::default()),
-        from_initial_open: true,
     });
-    harness.run_steps(2);
-    harness.check_accessibility();
-    harness.key_press(egui::Key::Escape);
     harness.run();
-    assert!(harness.state().dialog.is_none());
-    assert_eq!(harness.state().screen, Screen::Devices);
-
-    // Backdrop click on Approval with from_initial_open=true also returns to Devices.
-    harness.state_mut().screen = Screen::Viewer;
-    harness.state_mut().dialog = Some(Dialog::Approval {
-        device: sample_device(2, "shared-tv", DeviceState::Running, Some(77)),
-        options: Box::new(SessionOptions::default()),
-        from_initial_open: true,
-    });
-    harness.run_steps(2);
     click_backdrop(&mut harness);
     harness.run();
     assert!(harness.state().dialog.is_none());
@@ -831,37 +827,37 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
     // Confirm normal Viewer keyboard translation works before modal checks.
     harness.key_down(egui::Key::ArrowRight);
     harness.step();
-    assert_eq!(harness.state().app.translator.held().len(), 1);
+    assert_eq!(harness.state().app.windows[0].translator.held().len(), 1);
     harness.key_up(egui::Key::ArrowRight);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 
     // StopConfirm releases a held ArrowUp key and closes on Escape with zero Back leak.
     harness.key_down(egui::Key::ArrowUp);
     harness.step();
-    assert_eq!(harness.state().app.translator.held().len(), 1);
+    assert_eq!(harness.state().app.windows[0].translator.held().len(), 1);
 
     harness.get_by_role_and_label(Role::Button, "Stop").click();
     harness.run();
     assert!(matches!(
-        harness.state().app.dialog,
+        harness.state().app.windows[0].dialog,
         Some(Dialog::StopConfirm { .. })
     ));
     assert!(
-        harness.state().app.translator.held().is_empty(),
+        harness.state().app.windows[0].translator.held().is_empty(),
         "StopConfirm must release held viewer keys when it opens"
     );
 
     harness.key_down(egui::Key::Escape);
     harness.step();
-    assert!(harness.state().app.dialog.is_none());
+    assert!(harness.state().app.windows[0].dialog.is_none());
     assert!(
-        harness.state().app.translator.held().is_empty(),
+        harness.state().app.windows[0].translator.held().is_empty(),
         "Escape press that closes StopConfirm must not leak Back to viewer input"
     );
     harness.key_up(egui::Key::Escape);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 
     // Snapshot with a focused Name field closes on Escape with zero Back leak.
     harness
@@ -869,23 +865,23 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
         .click();
     harness.run();
     assert!(matches!(
-        harness.state().app.dialog,
+        harness.state().app.windows[0].dialog,
         Some(Dialog::Snapshot { .. })
     ));
     assert!(harness.get_by_label("Name").is_focused());
     harness.key_down(egui::Key::Escape);
     harness.step();
     assert!(
-        harness.state().app.dialog.is_none(),
+        harness.state().app.windows[0].dialog.is_none(),
         "First Escape must close Snapshot even while Name has focus"
     );
     assert!(
-        harness.state().app.translator.held().is_empty(),
+        harness.state().app.windows[0].translator.held().is_empty(),
         "Escape press that closes Snapshot must not leak Back to viewer input"
     );
     harness.key_up(egui::Key::Escape);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 
     // Snapshot submits on Enter with zero Select leak.
     harness
@@ -893,7 +889,7 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
         .click();
     harness.run();
     assert!(matches!(
-        harness.state().app.dialog,
+        harness.state().app.windows[0].dialog,
         Some(Dialog::Snapshot { .. })
     ));
     let snap_input = harness.get_by_label("Name");
@@ -904,16 +900,16 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
     harness.key_down(egui::Key::Enter);
     harness.step();
     assert!(
-        harness.state().app.dialog.is_none(),
+        harness.state().app.windows[0].dialog.is_none(),
         "Enter must submit and close Snapshot"
     );
     assert!(
-        harness.state().app.translator.held().is_empty(),
+        harness.state().app.windows[0].translator.held().is_empty(),
         "Enter press that submits Snapshot must not leak Select to viewer input"
     );
     harness.key_up(egui::Key::Enter);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 
     // Sideload with a focused Archive path field closes on Escape with zero Back leak.
     harness
@@ -921,23 +917,23 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
         .click();
     harness.run();
     assert!(matches!(
-        harness.state().app.dialog,
+        harness.state().app.windows[0].dialog,
         Some(Dialog::Sideload { .. })
     ));
     assert!(harness.get_by_label("Archive path").is_focused());
     harness.key_down(egui::Key::Escape);
     harness.step();
     assert!(
-        harness.state().app.dialog.is_none(),
+        harness.state().app.windows[0].dialog.is_none(),
         "First Escape must close Sideload even while Archive path has focus"
     );
     assert!(
-        harness.state().app.translator.held().is_empty(),
+        harness.state().app.windows[0].translator.held().is_empty(),
         "Escape press that closes Sideload must not leak Back to viewer input"
     );
     harness.key_up(egui::Key::Escape);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 
     // Sideload submits on Enter with zero Select leak.
     harness
@@ -945,7 +941,7 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
         .click();
     harness.run();
     assert!(matches!(
-        harness.state().app.dialog,
+        harness.state().app.windows[0].dialog,
         Some(Dialog::Sideload { .. })
     ));
     let path_input = harness.get_by_label("Archive path");
@@ -956,16 +952,16 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
     harness.key_down(egui::Key::Enter);
     harness.step();
     assert!(
-        harness.state().app.dialog.is_none(),
+        harness.state().app.windows[0].dialog.is_none(),
         "Enter must submit and close Sideload"
     );
     assert!(
-        harness.state().app.translator.held().is_empty(),
+        harness.state().app.windows[0].translator.held().is_empty(),
         "Enter press that submits Sideload must not leak Select to viewer input"
     );
     harness.key_up(egui::Key::Enter);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 
     // An Enter press on a focused status bar button sends no Select key.
     harness.run();
@@ -980,11 +976,11 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
     );
     harness.key_down(egui::Key::Enter);
     harness.step();
-    assert_eq!(harness.state().app.panel_side, PanelSide::Left);
-    assert!(harness.state().app.translator.held().is_empty());
+    assert_eq!(harness.state().app.windows[0].panel_side, PanelSide::Left);
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
     harness.key_up(egui::Key::Enter);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
     // Clear focus so normal viewer keyboard input resumes on the next frame.
     harness.ctx.memory_mut(|m| {
         if let Some(id) = m.focused() {
@@ -997,13 +993,13 @@ fn kittest_modal_close_never_leaks_enter_or_escape_to_viewer() {
     harness.key_down(egui::Key::Enter);
     harness.step();
     assert_eq!(
-        harness.state().app.translator.held().len(),
+        harness.state().app.windows[0].translator.held().len(),
         1,
         "Viewer must resume keyboard input on the frame after modal close"
     );
     harness.key_up(egui::Key::Enter);
     harness.step();
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 }
 
 #[test]
@@ -1016,7 +1012,7 @@ fn kittest_sideload_without_dev_password_disables_actions_and_blocks_enter() {
         .click();
     harness.run();
     assert!(matches!(
-        harness.state().app.dialog,
+        harness.state().app.windows[0].dialog,
         Some(Dialog::Sideload { .. })
     ));
     assert!(
@@ -1039,10 +1035,13 @@ fn kittest_sideload_without_dev_password_disables_actions_and_blocks_enter() {
     harness.key_press(egui::Key::Enter);
     harness.run();
     assert!(
-        matches!(harness.state().app.dialog, Some(Dialog::Sideload { .. })),
+        matches!(
+            harness.state().app.windows[0].dialog,
+            Some(Dialog::Sideload { .. })
+        ),
         "Enter must not submit Sideload when dev_password is absent"
     );
-    assert!(harness.state().app.translator.held().is_empty());
+    assert!(harness.state().app.windows[0].translator.held().is_empty());
 }
 
 #[test]
@@ -1083,7 +1082,6 @@ fn kittest_all_modals_pass_accessibility_in_dark_and_light_at_default_and_min() 
                 Dialog::Approval {
                     device: sample_device(2, "shared-tv", DeviceState::Running, Some(77)),
                     options: Box::new(SessionOptions::default()),
-                    from_initial_open: false,
                 },
                 Dialog::Sideload {
                     path: String::new(),
@@ -1091,7 +1089,6 @@ fn kittest_all_modals_pass_accessibility_in_dark_and_light_at_default_and_min() 
                     needs_focus: true,
                 },
                 Dialog::Snapshot {
-                    device_id: 1,
                     name: String::new(),
                     error: None,
                     needs_focus: true,
@@ -1144,7 +1141,12 @@ fn step_until(
             "timeout before {label} finished: screen={:?} dialog={} session={:?} msg={:?}",
             harness.state().screen,
             harness.state().dialog.is_some(),
-            harness.state().session.as_ref().map(|s| s.status().state),
+            harness
+                .state()
+                .windows
+                .first()
+                .and_then(super::device_window::DeviceWindow::session)
+                .map(|s| s.status().state),
             harness.state().message.as_ref().map(|m| m.text.as_str()),
         );
         std::thread::sleep(Duration::from_millis(10));
@@ -1196,6 +1198,7 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
         still_dir: dir.path().to_path_buf(),
         on_session: None,
         cancel: CancellationToken::new(),
+        opens: crate::PendingOpens::default(),
     };
 
     let mut harness = Harness::builder()
@@ -1251,11 +1254,11 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
         Duration::from_secs(15),
         "session ready",
         |h| {
-            h.state().screen == Screen::Viewer
-                && h.state()
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.status().state == SessionState::Ready)
+            h.state()
+                .windows
+                .first()
+                .and_then(super::device_window::DeviceWindow::session)
+                .is_some_and(|session| session.status().state == SessionState::Ready)
         },
     );
     harness.run();
@@ -1501,14 +1504,14 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
         .click();
     harness.run();
     assert!(matches!(
-        harness.state().dialog,
+        harness.state().windows[0].dialog,
         Some(Dialog::Snapshot { .. })
     ));
     harness.get_by_label("Name").type_text("kittest-snap");
     harness.run();
     harness.key_down(egui::Key::Enter);
     harness.step();
-    assert!(harness.state().dialog.is_none());
+    assert!(harness.state().windows[0].dialog.is_none());
     harness.key_up(egui::Key::Enter);
     harness.step();
     step_until(
@@ -1527,15 +1530,19 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
     );
 
     // StopConfirm closes on Escape with zero Back leak to the stand-in.
+    harness
+        .get_by_role_and_label(Role::Button, "Stop")
+        .scroll_to_me();
+    harness.run();
     harness.get_by_role_and_label(Role::Button, "Stop").click();
     harness.run();
     assert!(matches!(
-        harness.state().dialog,
+        harness.state().windows[0].dialog,
         Some(Dialog::StopConfirm { .. })
     ));
     harness.key_down(egui::Key::Escape);
     harness.step();
-    assert!(harness.state().dialog.is_none());
+    assert!(harness.state().windows[0].dialog.is_none());
     harness.key_up(egui::Key::Escape);
     harness.step();
     harness.run();
@@ -1546,6 +1553,10 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
     );
 
     // Confirmed Stop shuts down the run and lets the window return to Devices.
+    harness
+        .get_by_role_and_label(Role::Button, "Stop")
+        .scroll_to_me();
+    harness.run();
     harness.get_by_role_and_label(Role::Button, "Stop").click();
     harness.run();
     let stop_buttons: Vec<_> = harness
@@ -1557,25 +1568,343 @@ fn kittest_eframe_live_standin_session_modals_and_remote_keys() {
         .expect("StopConfirm modal must expose its centered Stop button");
     modal_stop.click();
     drop(stop_buttons);
-    harness.run();
+    // The video area can show a spinner while the device stops, so step one frame only.
+    harness.step();
     step_until(&mut harness, Duration::from_secs(15), "session stop", |h| {
         h.state()
-            .session
-            .as_ref()
+            .windows
+            .first()
+            .and_then(super::device_window::DeviceWindow::session)
             .is_some_and(|session| session.status().state.is_end())
-            && !h
-                .get_by_role_and_label(Role::Button, "Devices")
-                .accesskit_node()
-                .is_disabled()
     });
+
+    // The Devices button stays on while the session runs and after it ends.
+    assert!(
+        !harness
+            .get_by_role_and_label(Role::Button, "Devices")
+            .accesskit_node()
+            .is_disabled()
+    );
     harness
         .get_by_role_and_label(Role::Button, "Devices")
         .click();
+    harness.run();
+
+    // A close of the device window removes it, and the Devices window shows the result.
+    harness.state_mut().close_device_window(device_id);
+    step_until(&mut harness, Duration::from_secs(10), "close result", |h| {
+        h.state().windows.is_empty()
+            && h.state()
+                .message
+                .as_ref()
+                .is_some_and(|message| message.text.starts_with("studio-stb: "))
+    });
+    harness.run();
+    harness.check_accessibility();
+}
+
+#[test]
+fn kittest_late_results_of_a_closed_window_skip_the_new_window_of_the_device() {
+    use crate::controller::{UiMsg, WindowTag};
+
+    let rt = test_runtime();
+    let inputs = test_inputs(&rt, None, None);
+    // A device window with no session shows a wait spinner, so this test steps a fixed count
+    // of frames.
+    let mut harness = Harness::builder()
+        .with_size(vec2(1280.0, 720.0))
+        .build_eframe(move |cc| {
+            let outcome = Arc::new(Mutex::new(OutcomeSlot::default()));
+            let mut app = RvApp::new(cc, inputs, WindowOptions::default(), outcome);
+            // The first window of device 7 closes before its open ends. Then a second
+            // window of device 7 opens.
+            app.add_test_window(7, "box-a");
+            app.close_device_window(7);
+            app.add_test_window(7, "box-a");
+            app
+        });
+    harness.run_steps(2);
+    let old = WindowTag {
+        device_id: 7,
+        open_id: 1,
+    };
+    let new = WindowTag {
+        device_id: 7,
+        open_id: 2,
+    };
+    assert_eq!(harness.state().windows.len(), 1);
+    assert_eq!(harness.state().windows[0].tag(), new);
+
+    let tx = harness.state().controller.sender();
+    let failed = |text: &str| rv_engine::Error::new(rv_engine::ErrorKind::Failed, text);
+    tx.send(UiMsg::Opened {
+        tag: old,
+        result: Err(failed("late open failure")),
+        facts: None,
+    })
+    .expect("send");
+    tx.send(UiMsg::StillSaved {
+        tag: old,
+        result: Err(failed("late still")),
+    })
+    .expect("send");
+    tx.send(UiMsg::Closed {
+        tag: old,
+        result: Err(failed("late close")),
+    })
+    .expect("send");
+    harness.run_steps(2);
+
+    // The new window stays, and it shows no result of the old open.
+    assert_eq!(harness.state().windows.len(), 1);
+    assert!(harness.state().windows[0].message.is_none());
+    assert_eq!(
+        harness.state().message.as_ref().map(|m| m.text.as_str()),
+        Some("Device 7: late close")
+    );
+
+    // A result of the new open goes to the new window.
+    tx.send(UiMsg::Closed {
+        tag: new,
+        result: Err(failed("own close")),
+    })
+    .expect("send");
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().windows[0]
+            .message
+            .as_ref()
+            .map(|m| m.text.as_str()),
+        Some("own close")
+    );
+}
+
+/// Build the inputs of a window for the RCE stand-in at `standin`, with no video.
+fn standin_inputs(rt: &tokio::runtime::Runtime, standin: &RceStandIn, dir: &TempDir) -> GuiInputs {
+    let url = Url::parse(&standin.base_url()).expect("stand-in URL must parse");
+    GuiInputs {
+        runtime: rt.handle().clone(),
+        account_options: AccountOptions {
+            endpoints: Endpoints::test_server(url),
+            profile: String::from("test"),
+            protect: ProtectList::default(),
+            default_max_runtime: Duration::from_secs(3_600),
+            journal_path: dir.path().join("journal.json"),
+            request_timeout: Duration::from_secs(5),
+            poll_interval: Duration::from_millis(20),
+            start_run_wait: Duration::from_secs(5),
+            record_dir: None,
+        },
+        token: Some(Secret::new(standin.token())),
+        token_store: Box::new(MemoryStore::default()),
+        open: None,
+        defaults: standin_defaults(),
+        dev_password: Some(Secret::new("sample-dev-pass")),
+        still_dir: dir.path().to_path_buf(),
+        on_session: None,
+        cancel: CancellationToken::new(),
+        opens: crate::PendingOpens::default(),
+    }
+}
+
+fn standin_defaults() -> SessionOptions {
+    SessionOptions {
+        video: VideoOptions {
+            enabled: false,
+            ..VideoOptions::default()
+        },
+        log_sources: Vec::new(),
+        ..SessionOptions::default()
+    }
+}
+
+fn session_ready(harness: &Harness<'_, RvApp>, device_id: i64) -> bool {
+    harness
+        .state()
+        .windows
+        .iter()
+        .find(|window| window.device_id() == device_id)
+        .and_then(super::device_window::DeviceWindow::session)
+        .is_some_and(|session| session.status().state == SessionState::Ready)
+}
+
+#[test]
+fn kittest_eframe_two_device_windows_keep_their_own_sessions() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("multi-thread runtime must build");
+    let standin = rt.block_on(async {
+        let standin = RceStandIn::start().await;
+        standin.set_auto_advance(Some(Duration::from_millis(20)));
+        standin
+    });
+    let box_a = standin.add_device("box-a", "stb");
+    let box_b = standin.add_device("box-b", "stb");
+    standin.set_instance_ready(box_a, true);
+    standin.set_instance_ready(box_b, true);
+    let dir = TempDir::new().expect("temp dir must build");
+    let inputs = standin_inputs(&rt, &standin, &dir);
+
+    let outcome = Arc::new(Mutex::new(OutcomeSlot::default()));
+    let app_outcome = Arc::clone(&outcome);
+    let mut harness = Harness::builder()
+        .with_size(vec2(1280.0, 720.0))
+        .with_max_steps(8)
+        .build_eframe(move |cc| RvApp::new(cc, inputs, WindowOptions::default(), app_outcome));
+    step_until(&mut harness, Duration::from_secs(10), "devices load", |h| {
+        h.state().devices_loaded && h.state().devices.len() == 2
+    });
+
+    // Each open makes its own device window with its own session.
+    for (device_id, name) in [(box_a, "box-a"), (box_b, "box-b")] {
+        let defaults = standin_defaults();
+        let options = super::build_session_options(
+            &defaults,
+            device_id.to_string(),
+            rv_engine::OpenMode::Auto,
+            defaults.start.clone(),
+            false,
+        );
+        harness
+            .state_mut()
+            .begin_open(device_id, String::from(name), options);
+    }
+    assert_eq!(harness.state().windows.len(), 2);
+    step_until(&mut harness, Duration::from_secs(15), "two sessions", |h| {
+        session_ready(h, box_a) && session_ready(h, box_b)
+    });
+    harness.run();
+    for window in &harness.state().windows {
+        let session = window.session().expect("each window has a session");
+        assert_eq!(session.status().device_id, window.device_id());
+    }
+
+    // A second open of a device brings its window to the front and opens no new window.
+    let defaults = standin_defaults();
+    let again = super::build_session_options(
+        &defaults,
+        box_a.to_string(),
+        rv_engine::OpenMode::Auto,
+        defaults.start.clone(),
+        false,
+    );
+    harness
+        .state_mut()
+        .begin_open(box_a, String::from("box-a"), again);
+    assert_eq!(harness.state().windows.len(), 2);
+
+    // The device list reads the new runs, and each device with a window has a Show button.
     step_until(
         &mut harness,
         Duration::from_secs(10),
-        "return to devices",
-        |h| h.state().screen == Screen::Devices && h.state().devices_loaded,
+        "two Show buttons",
+        |h| h.query_all_by_role_and_label(Role::Button, "Show").count() == 2,
     );
+    harness
+        .query_all_by_role_and_label(Role::Button, "Show")
+        .next()
+        .expect("a Show button")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(harness.state().windows.len(), 2);
+
+    // A remote button of one window sends its key to the device of that window only.
+    let keys_before = standin.keys(box_a).len() + standin.keys(box_b).len();
+    harness
+        .query_all_by_role_and_label(Role::Button, "Home")
+        .next()
+        .expect("a Home button")
+        .click_accesskit();
+    harness.run();
+    step_until(&mut harness, Duration::from_secs(5), "one Home key", |_| {
+        standin.keys(box_a).len() + standin.keys(box_b).len() > keys_before
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        standin.keys(box_a).len() + standin.keys(box_b).len(),
+        keys_before + 1,
+        "one click must send one key to one device"
+    );
+
+    // A close of the Devices window asks first. Cancel keeps each window and session.
+    request_root_close(&mut harness);
+    assert!(matches!(
+        &harness.state().dialog,
+        Some(Dialog::QuitConfirm { lines, stops_run: true }) if lines.len() == 2
+    ));
+    assert_eq!(harness.state().windows.len(), 2);
+    harness.run();
     harness.check_accessibility();
+    harness
+        .get_by_role_and_label(Role::Button, "Cancel")
+        .click_accesskit();
+    harness.run();
+    assert!(harness.state().dialog.is_none());
+    assert!(!harness.state().close_all_requested);
+    assert_eq!(harness.state().windows.len(), 2);
+
+    // A close of one window stops its owned run. The other session stays ready.
+    harness.state_mut().close_device_window(box_a);
+    assert_eq!(harness.state().windows.len(), 1);
+    step_until(&mut harness, Duration::from_secs(15), "box-a close", |h| {
+        h.state()
+            .message
+            .as_ref()
+            .is_some_and(|message| message.text.starts_with("box-a: "))
+    });
+    assert_eq!(standin.device_status(box_a), "shutdown");
+    assert!(session_ready(&harness, box_b));
+
+    // The device list reads the stop. box-a has a Start button again, and box-b keeps Show.
+    step_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "list after close",
+        |h| {
+            h.query_all_by_role_and_label(Role::Button, "Show").count() == 1
+                && h.query_by_role_and_label(Role::Button, "Start").is_some()
+        },
+    );
+
+    // "Close all" ends the process: the Devices window sends a close to itself.
+    request_root_close(&mut harness);
+    assert!(matches!(
+        &harness.state().dialog,
+        Some(Dialog::QuitConfirm { lines, .. })
+            if lines.len() == 1 && lines[0].starts_with("box-b: run ") && lines[0].ends_with(" stops.")
+    ));
+    harness
+        .get_by_role_and_label(Role::Button, "Close all")
+        .click_accesskit();
+    harness.step();
+    assert!(harness.state().close_all_requested);
+    let root_commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root_commands.contains(&egui::ViewportCommand::Close));
+
+    // The outcome holds the first session, and each session in the sequence of the close.
+    let gui_outcome = outcome
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let device_of = |session: &rv_engine::Session| session.status().device_id;
+    assert_eq!(gui_outcome.session.as_ref().map(device_of), Some(box_a));
+    let order: Vec<i64> = gui_outcome.sessions.iter().map(device_of).collect();
+    assert_eq!(order, vec![box_a, box_b]);
+}
+
+/// Send a close request of the native Devices window for one frame, as the close button
+/// does. Check that the app cancels the close.
+fn request_root_close(harness: &mut Harness<'_, RvApp>) {
+    harness
+        .input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .expect("the root viewport")
+        .events
+        .push(egui::ViewportEvent::Close);
+    harness.step();
+    let root_commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root_commands.contains(&egui::ViewportCommand::CancelClose));
 }

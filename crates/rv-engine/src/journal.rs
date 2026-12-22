@@ -3,12 +3,28 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, ErrorKind, Result};
 
 const JOURNAL_VERSION: u32 = 1;
+
+/// The lock for each read and write of a journal file in this process.
+///
+/// Two sessions in one process can change the journal at the same time. The lock keeps
+/// each read, change, and write of the list together. Two processes can still race, as
+/// in version 0.1.0.
+static JOURNAL_LOCK: Mutex<()> = Mutex::new(());
+
+/// The counter that makes each temporary file name of this process different.
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn journal_lock() -> MutexGuard<'static, ()> {
+    JOURNAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// One owned device run stored in the journal file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +65,11 @@ impl Journal {
     ///
     /// Return an empty list when the file does not exist.
     pub fn entries(&self) -> Result<Vec<JournalEntry>> {
+        let _lock = journal_lock();
+        self.read_entries()
+    }
+
+    fn read_entries(&self) -> Result<Vec<JournalEntry>> {
         let content = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -73,7 +94,8 @@ impl Journal {
 
     /// Record `entry` in the journal file.
     pub fn record(&self, entry: JournalEntry) -> Result<()> {
-        let mut runs = self.entries()?;
+        let _lock = journal_lock();
+        let mut runs = self.read_entries()?;
         runs.retain(|item| !(item.profile == entry.profile && item.run_id == entry.run_id));
         runs.push(entry);
         self.write_entries(runs)
@@ -83,7 +105,8 @@ impl Journal {
     ///
     /// Return `false` when no matching entry exists.
     pub fn remove(&self, profile: &str, run_id: i64) -> Result<bool> {
-        let mut runs = self.entries()?;
+        let _lock = journal_lock();
+        let mut runs = self.read_entries()?;
         let before = runs.len();
         runs.retain(|item| !(item.profile == profile && item.run_id == run_id));
         if runs.len() == before {
@@ -101,6 +124,7 @@ impl Journal {
             .any(|item| item.profile == profile && item.run_id == run_id))
     }
 
+    /// Write `runs` to the journal file. The caller holds [`JOURNAL_LOCK`].
     fn write_entries(&self, runs: Vec<JournalEntry>) -> Result<()> {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
@@ -119,9 +143,10 @@ impl Journal {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("journal.json");
+        let counter = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_path = self
             .path
-            .with_file_name(format!("{file_name}.tmp-{}", std::process::id()));
+            .with_file_name(format!("{file_name}.tmp-{}-{counter}", std::process::id()));
 
         if let Err(err) = fs::write(&tmp_path, payload) {
             let _ = fs::remove_file(&tmp_path);
@@ -195,6 +220,54 @@ mod tests {
         assert!(journal.remove("default", 5001).expect("remove first"));
         assert!(!journal.remove("default", 5001).expect("remove again"));
         assert!(!journal.contains("default", 5001).expect("gone"));
+    }
+
+    #[test]
+    fn two_sessions_in_one_process_keep_each_entry() {
+        let root = TempDir::new().expect("temp dir");
+        let path = root.path().join("journal.json");
+        let threads: Vec<_> = (0..8_i64)
+            .map(|thread| {
+                let journal = Journal::new(path.clone());
+                std::thread::spawn(move || {
+                    for index in 0..20_i64 {
+                        journal
+                            .record(entry("default", thread * 100 + index))
+                            .expect("record");
+                    }
+                    for index in 0..10_i64 {
+                        assert!(
+                            journal
+                                .remove("default", thread * 100 + index)
+                                .expect("remove")
+                        );
+                    }
+                })
+            })
+            .collect();
+        for handle in threads {
+            handle.join().expect("thread");
+        }
+
+        let mut ids: Vec<i64> = Journal::new(path)
+            .entries()
+            .expect("entries")
+            .into_iter()
+            .map(|item| item.run_id)
+            .collect();
+        ids.sort_unstable();
+        let expected: Vec<i64> = (0..8_i64)
+            .flat_map(|thread| (10..20_i64).map(move |index| thread * 100 + index))
+            .collect();
+        assert_eq!(ids, expected);
+        let leftovers = fs::read_dir(root.path())
+            .expect("read dir")
+            .filter(|item| {
+                item.as_ref()
+                    .is_ok_and(|item| item.file_name().to_string_lossy().contains(".tmp-"))
+            })
+            .count();
+        assert_eq!(leftovers, 0);
     }
 
     #[test]

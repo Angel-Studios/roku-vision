@@ -7,6 +7,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use clap::Args;
@@ -14,13 +15,13 @@ use rv_engine::auth::check_token;
 use rv_engine::control::DEV_PASSWORD_ENV;
 use rv_engine::{
     Account, CancellationToken, CloseOptions, CloseOutcome, Config, Error, ErrorKind, Result,
-    Secret, SessionOptions, SessionView, StopChoice,
+    Secret, Session, SessionOptions, StopChoice,
 };
 use rv_gui::layout::{PanelSide, parse_position, parse_window_size};
 use rv_gui::script::{Script, ScriptReport, parse_script};
 use rv_gui::stats::{WindowStatsView, stats_line};
-use rv_gui::status::close_text;
-use rv_gui::{GuiInputs, WindowOptions};
+use rv_gui::status::{close_may_stop_run, close_text};
+use rv_gui::{GuiInputs, PendingOpens, WindowOptions};
 use serde::Serialize;
 
 use crate::cli::{GlobalArgs, parse_duration};
@@ -43,19 +44,22 @@ pub(crate) struct OpenArgs {
     /// Shared session host options.
     #[command(flatten)]
     pub(crate) host: HostArgs,
-    /// Initial inner window size as `<width>x<height>` (for example `1280x720`).
+    /// Initial inner size as `<width>x<height>` (for example `1280x720`). It applies to the
+    /// device window, or to the Devices window when no device is set.
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_window_size)]
     pub(crate) window: Option<[f32; 2]>,
-    /// Initial window position as `<x>,<y>` (for example `100,50`).
+    /// Initial position as `<x>,<y>` (for example `100,50`). It applies to the device
+    /// window, or to the Devices window when no device is set.
     #[arg(long, value_name = "X,Y", value_parser = parse_position)]
     pub(crate) position: Option<[f32; 2]>,
-    /// Keep the window above other windows.
+    /// Keep the device window, or the Devices window when no device is set, above other
+    /// windows.
     #[arg(long)]
     pub(crate) always_on_top: bool,
-    /// Side of the remote panel (`right`, `left`, or `hidden`).
+    /// Side of the remote panel in each device window (`right`, `left`, or `hidden`).
     #[arg(long, default_value = "right", value_parser = PanelSide::from_str)]
     pub(crate) remote: PanelSide,
-    /// Start with the sound of the window off.
+    /// Start with the sound of each device window off.
     #[arg(long)]
     pub(crate) mute: bool,
     /// Hidden path to a window script file.
@@ -69,19 +73,50 @@ pub(crate) struct OpenArgs {
 /// Output written by `open` after the window closes.
 #[derive(Serialize)]
 pub(crate) struct OpenOutput {
+    /// The close result of the first device window.
     pub(crate) close: Option<CloseOutcome>,
+    /// The close result of each device window, in the sequence of the close.
+    pub(crate) closes: Vec<CloseOutcome>,
+    /// The device name of each entry in `closes`, for the text output.
+    #[serde(skip)]
+    pub(crate) names: Vec<String>,
     pub(crate) window: WindowStatsView,
     pub(crate) script: Option<ScriptReport>,
 }
 
+impl OpenOutput {
+    /// Make the output from the close results of [`close_all`].
+    fn new(
+        close: Option<CloseOutcome>,
+        closes: Vec<(String, CloseOutcome)>,
+        window: WindowStatsView,
+        script: Option<ScriptReport>,
+    ) -> Self {
+        let (names, closes) = closes.into_iter().unzip();
+        Self {
+            close,
+            closes,
+            names,
+            window,
+            script,
+        }
+    }
+}
+
 impl Render for OpenOutput {
     fn render(&self, out: &mut String) {
-        match &self.close {
-            Some(outcome) => {
-                let _ = writeln!(out, "{}", close_text(outcome));
+        if self.closes.len() > 1 {
+            for (name, outcome) in self.names.iter().zip(&self.closes) {
+                let _ = writeln!(out, "{name}: {}", close_text(outcome));
             }
-            None => {
-                let _ = writeln!(out, "No session.");
+        } else {
+            match self.close.as_ref().or(self.closes.first()) {
+                Some(outcome) => {
+                    let _ = writeln!(out, "{}", close_text(outcome));
+                }
+                None => {
+                    let _ = writeln!(out, "No session.");
+                }
             }
         }
         let _ = writeln!(out, "{}", stats_line(&self.window));
@@ -164,19 +199,26 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
 
     let cancel = CancellationToken::new();
     let session_slot = SessionSlot::default();
+    let opens = PendingOpens::default();
+    let exit_owner = Arc::new(ExitOwner::default());
     let signal_task = spawn_signal_task(
         runtime.handle(),
         cancel.clone(),
-        session_slot.clone(),
+        SignalSessions {
+            slot: session_slot.clone(),
+            opens: opens.clone(),
+            exit_owner: Arc::clone(&exit_owner),
+        },
         Arc::clone(&hosts),
         output.is_json(),
     );
     let hook_slot = session_slot.clone();
     let hook_hosts = Arc::clone(&hosts);
     let on_session: rv_gui::SessionHook = Box::new(move |session, account| {
-        *hook_slot
+        hook_slot
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(session.clone());
         hook_hosts.on_session(session, account);
     });
 
@@ -191,6 +233,7 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
         still_dir,
         on_session: Some(on_session),
         cancel,
+        opens: opens.clone(),
     };
     let window = WindowOptions {
         size: args.window,
@@ -203,41 +246,41 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
     };
 
     let gui_result = rv_gui::run(inputs, window);
+    if !exit_owner.take() {
+        // The signal task closes each session, writes the output, and ends the process.
+        let _ = runtime.block_on(signal_task);
+        return Err(Error::new(
+            ErrorKind::Failed,
+            "the close after the signal did not end",
+        ));
+    }
     signal_task.abort();
     session_slot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
+        .clear();
     let outcome = gui_result?;
 
-    let close = match outcome.session {
-        Some(session) => {
-            if !output.is_json()
-                && let Some(run_id) = close_may_stop_run(&session.status())
-            {
-                let _ = writeln!(io::stderr(), "Stopping run {run_id} ...");
-            }
-            let close_result = runtime.block_on(session.close(CloseOptions {
-                stop: StopChoice::Default,
-            }));
-            // Stop each local API host before a close error ends `open`.
-            runtime.block_on(hosts.finish(HOST_FINISH_LIMIT));
-            let close_outcome = close_result?;
-            output.notices(&close_outcome.notices);
-            Some(close_outcome)
-        }
-        None => {
-            runtime.block_on(hosts.finish(HOST_FINISH_LIMIT));
-            None
-        }
-    };
+    // An open that did not end before the exit gives a session that no window took.
+    let mut sessions = outcome.sessions;
+    add_new_sessions(&mut sessions, opens.sessions());
+    let first_index = outcome
+        .session
+        .as_ref()
+        .and_then(|first| sessions.iter().position(|session| session.same_as(first)));
+    let results = runtime.block_on(close_sessions(sessions, &opens, output.is_json()));
+    // Stop each local API host before a close error ends `open`.
+    runtime.block_on(hosts.finish(HOST_FINISH_LIMIT));
+    let (close, closes, failures) = split_closes(results, first_index);
+    for (_, close_outcome) in &closes {
+        output.notices(&close_outcome.notices);
+    }
 
-    let open_output = OpenOutput {
-        close,
-        window: outcome.stats,
-        script: outcome.script,
-    };
+    let open_output = OpenOutput::new(close, closes, outcome.stats, outcome.script);
     output.result(&open_output)?;
+    if let Some(err) = close_failure_error(failures) {
+        return Err(err);
+    }
 
     if let Some(report) = &open_output.script
         && !report.ok
@@ -281,14 +324,6 @@ fn load_script(path: &Path) -> Result<Script> {
     })
 }
 
-fn close_may_stop_run(view: &SessionView) -> Option<i64> {
-    if !view.attached && !view.keep_running && !view.state.is_end() {
-        view.run_id
-    } else {
-        None
-    }
-}
-
 fn script_failure_error(report: &ScriptReport) -> Error {
     let message = match report.failed_line {
         Some(line) => {
@@ -318,7 +353,7 @@ const SIGNAL_EXIT_CODE: i32 = 130;
 fn spawn_signal_task(
     runtime: &tokio::runtime::Handle,
     cancel: CancellationToken,
-    session_slot: SessionSlot,
+    signal_sessions: SignalSessions,
     hosts: Arc<WindowHosts>,
     json: bool,
 ) -> tokio::task::JoinHandle<()> {
@@ -326,38 +361,212 @@ fn spawn_signal_task(
         wait_for_signal().await;
         cancel.cancel();
         tokio::time::sleep(SIGNAL_CLOSE_LIMIT).await;
-        let session = session_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let close = match session {
-            Some(session) => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "the window did not close after the signal; the program closes the session"
-                );
-                session
-                    .close(CloseOptions {
-                        stop: StopChoice::Default,
-                    })
-                    .await
-                    .ok()
-            }
-            None => None,
-        };
+        if !signal_sessions.exit_owner.take() {
+            // The window closed, and the main thread closes each session.
+            return;
+        }
+        let mut sessions = std::mem::take(
+            &mut *signal_sessions
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        add_new_sessions(&mut sessions, signal_sessions.opens.sessions());
+        if !sessions.is_empty() {
+            let _ = writeln!(
+                io::stderr(),
+                "the window did not close after the signal; the program closes each session"
+            );
+        }
+        let results = close_sessions(sessions, &signal_sessions.opens, json).await;
+        let first_index = (!results.is_empty()).then_some(0);
+        let (close, closes, _) = split_closes(results, first_index);
         hosts.finish(HOST_FINISH_LIMIT).await;
         let output = Output::new(json);
-        let _ = output.result(&OpenOutput {
+        let _ = output.result(&OpenOutput::new(
             close,
-            window: WindowStatsView::default(),
-            script: None,
-        });
+            closes,
+            WindowStatsView::default(),
+            None,
+        ));
         std::process::exit(SIGNAL_EXIT_CODE);
     })
 }
 
-/// The newest session of the window, for the close after a signal.
-type SessionSlot = Arc<std::sync::Mutex<Option<rv_engine::Session>>>;
+/// Each session of the window in the sequence of the open, for the close after a signal.
+type SessionSlot = Arc<std::sync::Mutex<Vec<Session>>>;
+
+/// The sessions that the signal task closes: the sessions of the device windows, and the
+/// sessions of the opens that no window took.
+struct SignalSessions {
+    slot: SessionSlot,
+    opens: PendingOpens,
+    exit_owner: Arc<ExitOwner>,
+}
+
+/// The owner of the close at exit: the main thread or the signal task.
+///
+/// The path that takes the close first closes each session. The other path closes no
+/// session, so the main thread does not stop a close of the signal task.
+#[derive(Debug, Default)]
+struct ExitOwner(AtomicBool);
+
+impl ExitOwner {
+    /// Take the close at exit. Return `false` when the other path took it first.
+    fn take(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// Close each session in `sessions` at once, and wait for the opens in `opens` at the same
+/// time. Then close each session of the opens that is not in `sessions`.
+///
+/// Return the close results in the sequence of `sessions`, then the late sessions.
+async fn close_sessions(
+    sessions: Vec<Session>,
+    opens: &PendingOpens,
+    json: bool,
+) -> Vec<(String, Result<CloseOutcome>)> {
+    write_stop_lines(&sessions, json);
+    let (mut results, opened) =
+        tokio::join!(close_all(sessions.clone()), wait_for_opens(opens, json));
+    let mut all = sessions;
+    let known = all.len();
+    add_new_sessions(&mut all, opened);
+    let late = all.split_off(known);
+    write_stop_lines(&late, json);
+    results.extend(close_all(late).await);
+    results
+}
+
+/// Write a line for each session in `sessions` whose close can stop a run.
+fn write_stop_lines(sessions: &[Session], json: bool) {
+    if json {
+        return;
+    }
+    for session in sessions {
+        if let Some(run_id) = close_may_stop_run(&session.status()) {
+            let _ = writeln!(io::stderr(), "Stopping run {run_id} ...");
+        }
+    }
+}
+
+/// Add each session in `more` that is not in `sessions` to the end of `sessions`.
+fn add_new_sessions(sessions: &mut Vec<Session>, more: Vec<Session>) {
+    for session in more {
+        if !sessions.iter().any(|known| known.same_as(&session)) {
+            sessions.push(session);
+        }
+    }
+}
+
+/// The maximum time that `open` waits for the opens in progress at exit.
+///
+/// An open can wait 90 seconds for the start of its run.
+const OPEN_WAIT_LIMIT: Duration = Duration::from_secs(120);
+
+/// Wait for each open in progress, and return each session that an open made.
+///
+/// The wait ends after [`OPEN_WAIT_LIMIT`] or at a signal. Then the program cannot close the
+/// session of an open that did not end, and it writes a warning.
+async fn wait_for_opens(opens: &PendingOpens, json: bool) -> Vec<Session> {
+    let pending = opens.pending();
+    if pending > 0 {
+        if !json {
+            let _ = writeln!(
+                io::stderr(),
+                "Waiting for {pending} device open(s) to end. Press Ctrl+C to stop the wait."
+            );
+        }
+        tokio::select! {
+            _ = tokio::time::timeout(OPEN_WAIT_LIMIT, opens.wait()) => {}
+            () = wait_for_signal() => {}
+        }
+        let left = opens.pending();
+        if left > 0 {
+            let _ = writeln!(
+                io::stderr(),
+                "{left} device open(s) did not end. The program cannot close their sessions."
+            );
+        }
+    }
+    opens.sessions()
+}
+
+/// The close options of `open`: the stop rules of section 3.9.
+const DEFAULT_CLOSE: CloseOptions = CloseOptions {
+    stop: StopChoice::Default,
+};
+
+/// The close results of [`close_all`]: the result of the first device window, each result
+/// that worked, and each failure.
+type SplitCloses = (
+    Option<CloseOutcome>,
+    Vec<(String, CloseOutcome)>,
+    Vec<(String, Error)>,
+);
+
+/// Split `results` into the close of the first device window at `first_index`, each close
+/// that worked, and each close that failed. Keep the sequence of `results`.
+fn split_closes(
+    results: Vec<(String, Result<CloseOutcome>)>,
+    first_index: Option<usize>,
+) -> SplitCloses {
+    let mut close = None;
+    let mut closes = Vec::with_capacity(results.len());
+    let mut failures = Vec::new();
+    for (index, (name, result)) in results.into_iter().enumerate() {
+        match result {
+            Ok(outcome) => {
+                if Some(index) == first_index {
+                    close = Some(outcome.clone());
+                }
+                closes.push((name, outcome));
+            }
+            Err(err) => failures.push((name, err)),
+        }
+    }
+    (close, closes, failures)
+}
+
+/// Return one error that names each device with a failed close, or `None`.
+fn close_failure_error(failures: Vec<(String, Error)>) -> Option<Error> {
+    let kind = failures.first()?.1.kind();
+    let text = failures
+        .iter()
+        .map(|(name, err)| format!("cannot close the session of '{name}': {}", err.message()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Error::new(kind, text))
+}
+
+/// Close each session in `sessions` at the same time, with the stop rules.
+///
+/// Return the device name and the close result of each session, in the sequence of
+/// `sessions`.
+async fn close_all(sessions: Vec<Session>) -> Vec<(String, Result<CloseOutcome>)> {
+    let tasks: Vec<_> = sessions
+        .into_iter()
+        .map(|session| {
+            let name = session.status().device_name;
+            (
+                name,
+                tokio::spawn(async move { session.close(DEFAULT_CLOSE).await }),
+            )
+        })
+        .collect();
+    let mut results = Vec::with_capacity(tasks.len());
+    for (name, task) in tasks {
+        let result = task.await.unwrap_or_else(|err| {
+            Err(Error::new(
+                ErrorKind::Failed,
+                format!("the close task ended with an error: {err}"),
+            ))
+        });
+        results.push((name, result));
+    }
+    results
+}
 
 #[cfg(unix)]
 async fn wait_for_signal() {
@@ -390,12 +599,12 @@ mod tests {
     use clap::Parser as _;
     use rv_engine::{
         CloseOutcome, CloseReason, Config, ConfigInputs, LaunchAction, Paths, RemoteKey,
-        RunClassView, SessionState, SessionView, VideoState,
+        RunClassView,
     };
     use rv_gui::stats::WindowStatsView;
     use tempfile::TempDir;
 
-    use super::{OpenArgs, OpenOutput, close_may_stop_run, session_options};
+    use super::{OpenArgs, OpenOutput, session_options};
     use crate::cli::{Cli, Command};
     use crate::output::Render as _;
 
@@ -486,12 +695,63 @@ mod tests {
     }
 
     #[test]
-    fn open_output_render_formats_close_and_stats() {
-        let empty = OpenOutput {
-            close: None,
-            window: WindowStatsView::default(),
-            script: None,
+    fn exit_owner_gives_the_close_to_one_path_only() {
+        let owner = super::ExitOwner::default();
+        assert!(owner.take());
+        assert!(!owner.take());
+    }
+
+    #[test]
+    fn split_closes_keeps_each_result_and_names_each_failure() {
+        let outcome = |device_id, run_id| CloseOutcome {
+            device_id,
+            run_id: Some(run_id),
+            class: Some(RunClassView::Owned),
+            reason: CloseReason::Attached,
+            stop_sent: false,
+            shutdown: false,
+            proof: None,
+            notices: Vec::new(),
         };
+        let results = vec![
+            (
+                String::from("box-a"),
+                Err(rv_engine::Error::new(
+                    rv_engine::ErrorKind::Unavailable,
+                    "the stop timed out",
+                )),
+            ),
+            (String::from("box-b"), Ok(outcome(2, 10))),
+            (String::from("box-c"), Ok(outcome(3, 11))),
+        ];
+        let (close, closes, failures) = super::split_closes(results, Some(2));
+        assert_eq!(close.map(|c| c.run_id), Some(Some(11)));
+        let names: Vec<&str> = closes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["box-b", "box-c"]);
+        let err = super::close_failure_error(failures).expect("one failure");
+        assert_eq!(err.kind(), rv_engine::ErrorKind::Unavailable);
+        assert_eq!(
+            err.message(),
+            "cannot close the session of 'box-a': the stop timed out"
+        );
+
+        // The first device window failed: no close, and the others stay.
+        let results = vec![
+            (
+                String::from("box-a"),
+                Err(rv_engine::Error::new(rv_engine::ErrorKind::Failed, "x")),
+            ),
+            (String::from("box-b"), Ok(outcome(2, 10))),
+        ];
+        let (close, closes, _) = super::split_closes(results, Some(0));
+        assert!(close.is_none());
+        assert_eq!(closes.len(), 1);
+        assert!(super::close_failure_error(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn open_output_render_formats_close_and_stats() {
+        let empty = OpenOutput::new(None, Vec::new(), WindowStatsView::default(), None);
         let mut empty_text = String::new();
         empty.render(&mut empty_text);
         let lines: Vec<&str> = empty_text.lines().collect();
@@ -499,64 +759,50 @@ mod tests {
         assert_eq!(lines[0], "No session.");
         assert!(lines[1].starts_with("window: frames 0"));
 
-        let closed = OpenOutput {
-            close: Some(CloseOutcome {
-                device_id: 1,
-                run_id: Some(9),
-                class: Some(RunClassView::Owned),
-                reason: CloseReason::Attached,
-                stop_sent: false,
-                shutdown: false,
-                proof: None,
-                notices: Vec::new(),
-            }),
-            window: WindowStatsView::default(),
-            script: None,
+        let attached = |device_id, run_id| CloseOutcome {
+            device_id,
+            run_id: Some(run_id),
+            class: Some(RunClassView::Owned),
+            reason: CloseReason::Attached,
+            stop_sent: false,
+            shutdown: false,
+            proof: None,
+            notices: Vec::new(),
         };
+        let closed = OpenOutput::new(
+            Some(attached(1, 9)),
+            vec![(String::from("box-a"), attached(1, 9))],
+            WindowStatsView::default(),
+            None,
+        );
         let mut closed_text = String::new();
         closed.render(&mut closed_text);
         let lines: Vec<&str> = closed_text.lines().collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "Run 9 still runs (attached).");
         assert!(lines[1].starts_with("window: frames 0"));
-    }
 
-    #[test]
-    fn close_may_stop_run_matches_default_stop_rules() {
-        let mut view = SessionView {
-            device_id: 1,
-            device_name: String::from("player"),
-            run_id: Some(42),
-            class: Some(RunClassView::Owned),
-            attached: false,
-            keep_running: false,
-            state: SessionState::Ready,
-            video: VideoState::Off,
-            max_runtime_secs: Some(600),
-            runtime_secs: Some(10),
-            remaining_secs: Some(590),
-            cost_usd: Some(0.01),
-            idle_stop_secs: None,
-            idle_secs: 0,
-            held_keys: Vec::new(),
-            first_actions: Vec::new(),
-            notices: Vec::new(),
-        };
-        assert_eq!(close_may_stop_run(&view), Some(42));
+        // Two device windows: one line for each close, with the device name.
+        let two = OpenOutput::new(
+            Some(attached(1, 9)),
+            vec![
+                (String::from("box-b"), attached(2, 10)),
+                (String::from("box-a"), attached(1, 9)),
+            ],
+            WindowStatsView::default(),
+            None,
+        );
+        let mut two_text = String::new();
+        two.render(&mut two_text);
+        let lines: Vec<&str> = two_text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "box-b: Run 10 still runs (attached).");
+        assert_eq!(lines[1], "box-a: Run 9 still runs (attached).");
 
-        view.attached = true;
-        assert_eq!(close_may_stop_run(&view), None);
-
-        view.attached = false;
-        view.keep_running = true;
-        assert_eq!(close_may_stop_run(&view), None);
-
-        view.keep_running = false;
-        view.state = SessionState::Stopped { proof: None };
-        assert_eq!(close_may_stop_run(&view), None);
-
-        view.state = SessionState::Ready;
-        view.run_id = None;
-        assert_eq!(close_may_stop_run(&view), None);
+        let json = serde_json::to_value(&two).expect("output must serialize");
+        assert_eq!(json["close"]["run_id"], 9);
+        assert_eq!(json["closes"][0]["run_id"], 10);
+        assert_eq!(json["closes"][1]["run_id"], 9);
+        assert!(json.get("names").is_none());
     }
 }

@@ -51,7 +51,7 @@ script waits and reads again. It never stops a run that it did not start.
 | `scripts/live-check-session.sh` | The engine session: the states, the run classes, the stop rules, and the proof | `live-check-session-standin.sh` |
 | `scripts/live-check-serve.sh` | The session host (`serve`) and its local API: stills, keys, ECP, sideload, logs, the refusals, and the close | `live-check-serve-standin.sh` |
 | `scripts/live-check-mcp.sh` | The MCP server with a scenario client: each tool on a live session, then the close and the proof | `live-check-mcp-standin.sh` |
-| `scripts/live-check-window.sh` | The window (`open`): the frame rate, the keys, the window host API, the audio output, and the mute | `live-check-window-standin.sh` |
+| `scripts/live-check-window.sh` | The device window (`open <device>`): the frame rate, the keys, the window host API, the audio output, and the mute | `live-check-window-standin.sh` |
 
 Each script prints one line for each step with `PASS`, `FAIL`, `DATA`, or `LIMIT`, and
 writes `result.json` in the work folder. The check passes when no step gives `FAIL`. The
@@ -59,6 +59,26 @@ stills and the logs stay in the work folder.
 
 Run `live-check-window.sh` in the desktop session of the computer, not in a remote shell.
 Listen while the script sends the keys.
+
+### Manual check: two device windows
+
+Do this check on the Mac test host with two test devices
+([ADR 0005](adr/0005-window-for-each-device.md)). No script does this check.
+
+1. Run `roku-vision open` with no device.
+2. Click **Start** for the first device. Its device window opens.
+3. Click **Devices** in the device window. The Devices window comes to the front.
+4. Click **Start** for the second device. A second device window opens.
+5. Make sure that each window shows its own video and plays its own sound.
+6. Make sure that the keys of each window go only to its own device.
+7. Minimize the Devices window. Click **Devices** in a device window.
+8. Make sure that the Devices window comes back.
+9. Click **Show** for the first device. Its window comes to the front.
+10. Close the first device window. The Devices window shows its run time and cost.
+11. Close the Devices window. A dialog lists the second device and its run.
+12. Click **Cancel**. Make sure that the second device window stays open.
+13. Close the Devices window again, and click **Close all**.
+14. Run `roku-vision reap`. Make sure that no run of the check still runs.
 
 ## 4. The agent scenario
 

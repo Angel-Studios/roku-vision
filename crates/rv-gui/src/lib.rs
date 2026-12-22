@@ -64,6 +64,9 @@ pub struct GuiInputs {
     pub on_session: Option<SessionHook>,
     /// The window closes when this token is cancelled (a signal).
     pub cancel: CancellationToken,
+    /// The record of the opens of the device windows. Keep a clone to close each session
+    /// that no window took.
+    pub opens: PendingOpens,
 }
 
 impl fmt::Debug for GuiInputs {
@@ -79,6 +82,7 @@ impl fmt::Debug for GuiInputs {
             .field("still_dir", &self.still_dir)
             .field("on_session", &presence_label(self.on_session.is_some()))
             .field("cancel", &self.cancel)
+            .field("opens", &self.opens)
             .finish()
     }
 }
@@ -92,6 +96,11 @@ fn presence_label(is_set: bool) -> fmt::Arguments<'static> {
 }
 
 /// Window geometry, panel side, stats, and script options for [`run`].
+///
+/// When [`GuiInputs::open`] names a device, the geometry, the stats, and the script go to
+/// the first device window. Else the geometry goes to the Devices window, and the stats
+/// and the script go to the first device window that the user opens. `remote` and `mute`
+/// go to each device window.
 #[derive(Debug, Default)]
 pub struct WindowOptions {
     /// Initial inner size in logical points. `None` uses `default_window_size(remote)`.
@@ -113,22 +122,74 @@ pub struct WindowOptions {
 /// Values returned by [`run`] after the window closes.
 #[derive(Debug)]
 pub struct GuiOutcome {
-    /// The session of the window, when one opened. The caller closes it.
+    /// The session of the first device window, when one opened.
     pub session: Option<Session>,
+    /// Each session of the run, in the sequence of the close. The sessions of the device
+    /// windows that closed come first. The sessions of the windows that were open at exit
+    /// come next. The caller closes each session. A session that closed before returns the
+    /// same close result again.
+    pub sessions: Vec<Session>,
     /// Collected frame and adapter stats for the window run.
     pub stats: WindowStatsView,
     /// Report of the window script, when a script ran.
     pub script: Option<ScriptReport>,
 }
 
-/// Open the window and run it until the user closes it.
+/// The record of the opens of the device windows.
+///
+/// An open can end after its device window closes, or after the exit. No device window
+/// takes the session of such an open. Thus the caller keeps a clone of this record. At
+/// exit, the caller closes each session that [`PendingOpens::sessions`] returns. The caller
+/// uses [`Session::same_as`] to find a session that it closes already.
+#[derive(Clone, Default)]
+pub struct PendingOpens(pub(crate) Arc<controller::OpenRegistry>);
+
+impl PendingOpens {
+    /// Return the count of opens in progress.
+    pub fn pending(&self) -> usize {
+        self.0.pending()
+    }
+
+    /// Wait until no open is in progress. This wait has no time limit.
+    pub async fn wait(&self) {
+        self.0.wait().await;
+    }
+
+    /// Return each session that an open made, in the sequence of the opens. The record
+    /// removes no session, so a session of a device window is also in the list.
+    pub fn sessions(&self) -> Vec<Session> {
+        self.0.sessions()
+    }
+}
+
+impl fmt::Debug for PendingOpens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingOpens")
+            .field("pending", &self.pending())
+            .finish()
+    }
+}
+
+/// Open the Devices window and run it until the user closes it.
 ///
 /// Call this function on the main thread (macOS needs it). The runtime of `inputs`
 /// runs the engine calls.
 pub fn run(inputs: GuiInputs, window: WindowOptions) -> rv_engine::Result<GuiOutcome> {
-    let inner_size = window
+    // With a device to open, the geometry options go to the first device window.
+    let root = if inputs.open.is_some() {
+        WindowOptions::default()
+    } else {
+        WindowOptions {
+            size: window.size,
+            position: window.position,
+            always_on_top: window.always_on_top,
+            remote: window.remote,
+            ..WindowOptions::default()
+        }
+    };
+    let inner_size = root
         .size
-        .unwrap_or_else(|| default_window_size(window.remote));
+        .unwrap_or_else(|| default_window_size(root.remote));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(BASE_TITLE)
         .with_app_id(WINDOW_APP_ID)
@@ -137,10 +198,10 @@ pub fn run(inputs: GuiInputs, window: WindowOptions) -> rv_engine::Result<GuiOut
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
-    if let Some(position) = window.position {
+    if let Some(position) = root.position {
         viewport = viewport.with_position(position);
     }
-    if window.always_on_top {
+    if root.always_on_top {
         viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnTop);
     }
 
@@ -208,6 +269,7 @@ mod tests {
             still_dir: PathBuf::from("."),
             on_session: None,
             cancel: CancellationToken::new(),
+            opens: crate::PendingOpens::default(),
         };
         let text = format!("{inputs:?}");
         assert!(!text.contains("super-secret-token"));

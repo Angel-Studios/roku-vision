@@ -256,10 +256,8 @@ pub struct ScriptInputs<'a> {
 /// One action that [`ScriptRunner::poll`] asks the window to perform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptAction {
-    /// Inject `egui` events into the raw input of the frame.
+    /// Send `egui` events to the key translator of the device window.
     Events(Vec<egui::Event>),
-    /// Set `RawInput::focused` to the given value.
-    FocusFlag(bool),
     /// Press and hold a remote panel button.
     ButtonDown(RemoteButton),
     /// Release the held remote panel button.
@@ -387,10 +385,9 @@ impl ScriptRunner {
             }
             ScriptStep::Focus(focused) => {
                 self.advance();
-                vec![
-                    ScriptAction::Events(vec![egui::Event::WindowFocused(focused)]),
-                    ScriptAction::FocusFlag(focused),
-                ]
+                vec![ScriptAction::Events(vec![egui::Event::WindowFocused(
+                    focused,
+                )])]
             }
             ScriptStep::Button { button, hold } => {
                 if started_now {
@@ -1078,22 +1075,18 @@ close
     }
 
     #[test]
-    fn focus_off_gives_event_and_flag() {
+    fn focus_off_gives_focus_event() {
         let t0 = Instant::now();
         let mut runner = ScriptRunner::new(parse_script("focus off\nfocus on").unwrap());
         assert_eq!(
             runner.poll(&inputs(t0, None)),
-            vec![
-                ScriptAction::Events(vec![egui::Event::WindowFocused(false)]),
-                ScriptAction::FocusFlag(false),
-            ]
+            vec![ScriptAction::Events(vec![egui::Event::WindowFocused(
+                false
+            )]),]
         );
         assert_eq!(
             runner.poll(&inputs(t0 + Duration::from_millis(16), None)),
-            vec![
-                ScriptAction::Events(vec![egui::Event::WindowFocused(true)]),
-                ScriptAction::FocusFlag(true),
-            ]
+            vec![ScriptAction::Events(vec![egui::Event::WindowFocused(true)]),]
         );
         assert!(runner.finished());
     }

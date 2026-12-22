@@ -61,37 +61,24 @@ pub fn device_summary(devices: &[DeviceView]) -> DeviceSummary {
     summary
 }
 
-/// Active screen of the window.
+/// Active screen of the Devices window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     /// Token setup screen.
     Token,
     /// Device list screen.
     Devices,
-    /// Session viewer screen.
-    Viewer,
 }
 
-/// Select the initial screen of the window.
+/// Select the first screen of the Devices window.
 ///
-/// No token selects [`Screen::Token`]. A token and an open request select [`Screen::Viewer`].
-/// Each other input selects [`Screen::Devices`].
-pub fn first_screen(has_token: bool, has_open: bool) -> Screen {
-    if !has_token {
+/// No token selects [`Screen::Token`]. A token selects [`Screen::Devices`]. Each device
+/// opens in its own device window.
+pub fn first_screen(has_token: bool) -> Screen {
+    if has_token {
+        Screen::Devices
+    } else {
         Screen::Token
-    } else if has_open {
-        Screen::Viewer
-    } else {
-        Screen::Devices
-    }
-}
-
-/// Select the screen after a token check passed.
-pub fn screen_after_login(has_open: bool) -> Screen {
-    if has_open {
-        Screen::Viewer
-    } else {
-        Screen::Devices
     }
 }
 
@@ -104,6 +91,8 @@ pub enum RowAction {
     Attach,
     /// Ask the approval question before an attach to a foreign run.
     AttachWithApproval,
+    /// Bring the device window of this device to the front.
+    Show,
     /// Show no action button for this device state.
     None,
 }
@@ -128,11 +117,16 @@ pub struct DeviceRow {
 }
 
 /// Build the table rows for `devices` in the same order.
-pub fn device_rows(devices: &[DeviceView]) -> Vec<DeviceRow> {
-    devices.iter().map(device_row).collect()
+///
+/// A device in `open_ids` has a device window, and its row action is [`RowAction::Show`].
+pub fn device_rows(devices: &[DeviceView], open_ids: &[i64]) -> Vec<DeviceRow> {
+    devices
+        .iter()
+        .map(|device| device_row(device, open_ids.contains(&device.id)))
+        .collect()
 }
 
-fn device_row(device: &DeviceView) -> DeviceRow {
+fn device_row(device: &DeviceView, has_window: bool) -> DeviceRow {
     let status = device_state_name(device.status).to_owned();
     let firmware = device
         .firmware
@@ -158,6 +152,7 @@ fn device_row(device: &DeviceView) -> DeviceRow {
         }
         (DeviceState::Other, _) => (String::from("-"), RowAction::None),
     };
+    let action = if has_window { RowAction::Show } else { action };
 
     DeviceRow {
         id: device.id,
@@ -455,13 +450,26 @@ mod tests {
 
     #[test]
     fn first_screen_values() {
-        assert_eq!(first_screen(false, false), Screen::Token);
-        assert_eq!(first_screen(false, true), Screen::Token);
-        assert_eq!(first_screen(true, false), Screen::Devices);
-        assert_eq!(first_screen(true, true), Screen::Viewer);
+        assert_eq!(first_screen(false), Screen::Token);
+        assert_eq!(first_screen(true), Screen::Devices);
+    }
 
-        assert_eq!(screen_after_login(false), Screen::Devices);
-        assert_eq!(screen_after_login(true), Screen::Viewer);
+    #[test]
+    fn device_rows_show_for_open_window() {
+        let devices = vec![
+            device(1, "off-box", DeviceState::Shutdown, None, None),
+            device(
+                2,
+                "owned-box",
+                DeviceState::Running,
+                None,
+                Some(active_run(11, RunClassView::Owned)),
+            ),
+        ];
+        let rows = device_rows(&devices, &[2]);
+        assert_eq!(rows[0].action, RowAction::Start);
+        assert_eq!(rows[1].action, RowAction::Show);
+        assert_eq!(rows[1].run, "run 11 (yours, this program)");
     }
 
     #[test]
@@ -493,7 +501,7 @@ mod tests {
             device(6, "unknown-box", DeviceState::Other, Some("15.0"), None),
         ];
 
-        let rows = device_rows(&devices);
+        let rows = device_rows(&devices, &[]);
         assert_eq!(
             rows,
             vec![
