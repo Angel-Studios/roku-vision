@@ -428,7 +428,6 @@ impl RvApp {
                 UiMsg::Opened { tag, result, facts } => match result {
                     Ok(session) => {
                         self.refresh_devices();
-                        self.controller.claim(tag.open_id);
                         if self.tag_index(tag).is_some() {
                             self.attach_session(tag, session, facts, now);
                         } else {

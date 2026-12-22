@@ -99,12 +99,15 @@ impl UiMsg {
 }
 
 /// The opens of the device windows: the count of opens in progress, and each session that
-/// no device window took.
+/// an open made.
+///
+/// The record removes no session. Thus no session goes out of the record while a window
+/// takes it, and the exit can close each session.
 #[derive(Default)]
 pub(crate) struct OpenRegistry {
     active: Mutex<usize>,
     ended: tokio::sync::Notify,
-    unclaimed: Mutex<Vec<(u64, Session)>>,
+    opened: Mutex<Vec<(u64, Session)>>,
 }
 
 /// One open in progress. The drop ends the open in its [`OpenRegistry`], also after a
@@ -132,11 +135,6 @@ impl OpenRegistry {
         *lock(&self.active)
     }
 
-    /// Record that a device window took the session of the open `open_id`.
-    pub(crate) fn claim(&self, open_id: u64) {
-        lock(&self.unclaimed).retain(|(id, _)| *id != open_id);
-    }
-
     /// Wait until no open is in progress.
     pub(crate) async fn wait(&self) {
         loop {
@@ -151,12 +149,11 @@ impl OpenRegistry {
         }
     }
 
-    /// Remove and return each session that no device window took, in the sequence of the
-    /// opens.
-    pub(crate) fn take(&self) -> Vec<Session> {
-        let mut unclaimed = std::mem::take(&mut *lock(&self.unclaimed));
-        unclaimed.sort_by_key(|(open_id, _)| *open_id);
-        unclaimed.into_iter().map(|(_, session)| session).collect()
+    /// Return each session that an open made, in the sequence of the opens.
+    pub(crate) fn sessions(&self) -> Vec<Session> {
+        let mut opened = lock(&self.opened).clone();
+        opened.sort_by_key(|(open_id, _)| *open_id);
+        opened.into_iter().map(|(_, session)| session).collect()
     }
 }
 
@@ -311,16 +308,10 @@ impl Controller {
         Arc::clone(&self.opens)
     }
 
-    /// Record that a device window took the session of the open `open_id`.
-    pub(crate) fn claim(&self, open_id: u64) {
-        self.opens.claim(open_id);
-    }
-
     /// Open a session for the device window `tag`.
     ///
-    /// Read the device facts for the status line after the open succeeds. The session stays
-    /// in [`OpenRegistry`] until [`Self::claim`], so the exit can close a session that no
-    /// window took.
+    /// Read the device facts for the status line after the open succeeds. The session goes
+    /// into [`OpenRegistry`], so the exit can close a session that no window took.
     pub(crate) fn open(&self, tag: WindowTag, options: SessionOptions) {
         let account = self.account.clone();
         let tx = self.tx.clone();
@@ -332,7 +323,7 @@ impl Controller {
             let (result, facts) = match account {
                 Some(account) => match Session::open(Arc::clone(&account), options).await {
                     Ok(session) => {
-                        lock(&opens.unclaimed).push((tag.open_id, session.clone()));
+                        lock(&opens.opened).push((tag.open_id, session.clone()));
                         let id_text = session.status().device_id.to_string();
                         let facts = account
                             .device(&id_text)
@@ -887,18 +878,15 @@ mod tests {
                 other => panic!("expected Opened, got {other:?}"),
             };
 
-            // No window took the session yet, so the registry gives it for the exit.
+            // The record gives the session for the exit, also after a second read.
             let opens = controller.opens();
             opens.wait().await;
             assert_eq!(opens.pending(), 0);
-            let unclaimed = opens.take();
-            assert_eq!(unclaimed.len(), 1);
-            assert!(unclaimed[0].same_as(&session));
-
-            // After a claim, the registry gives no session.
-            lock(&opens.unclaimed).push((1, session.clone()));
-            controller.claim(1);
-            assert!(opens.take().is_empty());
+            for _ in 0..2 {
+                let opened = opens.sessions();
+                assert_eq!(opened.len(), 1);
+                assert!(opened[0].same_as(&session));
+            }
             assert!(notify_count.load(Ordering::Acquire) >= 1);
             assert_eq!(session.status().device_id, id);
             let facts = facts.expect("device facts present");

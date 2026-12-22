@@ -7,6 +7,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use clap::Args;
@@ -199,12 +200,14 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
     let cancel = CancellationToken::new();
     let session_slot = SessionSlot::default();
     let opens = PendingOpens::default();
+    let exit_owner = Arc::new(ExitOwner::default());
     let signal_task = spawn_signal_task(
         runtime.handle(),
         cancel.clone(),
         SignalSessions {
             slot: session_slot.clone(),
             opens: opens.clone(),
+            exit_owner: Arc::clone(&exit_owner),
         },
         Arc::clone(&hosts),
         output.is_json(),
@@ -243,6 +246,14 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
     };
 
     let gui_result = rv_gui::run(inputs, window);
+    if !exit_owner.take() {
+        // The signal task closes each session, writes the output, and ends the process.
+        let _ = runtime.block_on(signal_task);
+        return Err(Error::new(
+            ErrorKind::Failed,
+            "the close after the signal did not end",
+        ));
+    }
     signal_task.abort();
     session_slot
         .lock()
@@ -252,11 +263,10 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
 
     // An open that did not end before the exit gives a session that no window took.
     let mut sessions = outcome.sessions;
-    for late in runtime.block_on(late_sessions(&opens, output.is_json())) {
-        if !sessions.iter().any(|session| session.same_as(&late)) {
-            sessions.push(late);
-        }
-    }
+    add_new_sessions(
+        &mut sessions,
+        runtime.block_on(wait_for_opens(&opens, output.is_json())),
+    );
 
     if !output.is_json() {
         for session in &sessions {
@@ -362,26 +372,33 @@ fn spawn_signal_task(
         wait_for_signal().await;
         cancel.cancel();
         tokio::time::sleep(SIGNAL_CLOSE_LIMIT).await;
-        let late = late_sessions(&signal_sessions.opens, json).await;
+        if !signal_sessions.exit_owner.take() {
+            // The window closed, and the main thread closes each session.
+            return;
+        }
+        let opens = signal_sessions.opens;
         let mut sessions = std::mem::take(
             &mut *signal_sessions
                 .slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        for session in late {
-            if !sessions.iter().any(|known| known.same_as(&session)) {
-                sessions.push(session);
-            }
-        }
+        add_new_sessions(&mut sessions, opens.sessions());
         if !sessions.is_empty() {
             let _ = writeln!(
                 io::stderr(),
                 "the window did not close after the signal; the program closes each session"
             );
         }
-        let first_index = (!sessions.is_empty()).then_some(0);
-        let (close, closes, _) = split_closes(close_all(sessions).await, first_index);
+        // Close each known session at once, while the opens in progress end.
+        let (mut results, opened) =
+            tokio::join!(close_all(sessions.clone()), wait_for_opens(&opens, json));
+        let mut late = sessions;
+        let known = late.len();
+        add_new_sessions(&mut late, opened);
+        results.extend(close_all(late.split_off(known)).await);
+        let first_index = (!results.is_empty()).then_some(0);
+        let (close, closes, _) = split_closes(results, first_index);
         hosts.finish(HOST_FINISH_LIMIT).await;
         let output = Output::new(json);
         let _ = output.result(&OpenOutput::new(
@@ -402,6 +419,30 @@ type SessionSlot = Arc<std::sync::Mutex<Vec<Session>>>;
 struct SignalSessions {
     slot: SessionSlot,
     opens: PendingOpens,
+    exit_owner: Arc<ExitOwner>,
+}
+
+/// The owner of the close at exit: the main thread or the signal task.
+///
+/// The path that takes the close first closes each session. The other path closes no
+/// session, so the main thread does not stop a close of the signal task.
+#[derive(Debug, Default)]
+struct ExitOwner(AtomicBool);
+
+impl ExitOwner {
+    /// Take the close at exit. Return `false` when the other path took it first.
+    fn take(&self) -> bool {
+        !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// Add each session in `more` that is not in `sessions` to the end of `sessions`.
+fn add_new_sessions(sessions: &mut Vec<Session>, more: Vec<Session>) {
+    for session in more {
+        if !sessions.iter().any(|known| known.same_as(&session)) {
+            sessions.push(session);
+        }
+    }
 }
 
 /// The maximum time that `open` waits for the opens in progress at exit.
@@ -409,11 +450,11 @@ struct SignalSessions {
 /// An open can wait 90 seconds for the start of its run.
 const OPEN_WAIT_LIMIT: Duration = Duration::from_secs(120);
 
-/// Wait for each open in progress, and return each session that no device window took.
+/// Wait for each open in progress, and return each session that an open made.
 ///
 /// The wait ends after [`OPEN_WAIT_LIMIT`] or at a signal. Then the program cannot close the
 /// session of an open that did not end, and it writes a warning.
-async fn late_sessions(opens: &PendingOpens, json: bool) -> Vec<Session> {
+async fn wait_for_opens(opens: &PendingOpens, json: bool) -> Vec<Session> {
     let pending = opens.pending();
     if pending > 0 {
         if !json {
@@ -434,7 +475,7 @@ async fn late_sessions(opens: &PendingOpens, json: bool) -> Vec<Session> {
             );
         }
     }
-    opens.take()
+    opens.sessions()
 }
 
 /// The close options of `open`: the stop rules of section 3.9.
@@ -636,6 +677,13 @@ mod tests {
             .collect();
         assert_eq!(options.first_actions.press, expected_keys);
         assert_eq!(options.first_actions.text.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn exit_owner_gives_the_close_to_one_path_only() {
+        let owner = super::ExitOwner::default();
+        assert!(owner.take());
+        assert!(!owner.take());
     }
 
     #[test]

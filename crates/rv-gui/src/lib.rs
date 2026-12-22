@@ -138,8 +138,9 @@ pub struct GuiOutcome {
 /// The record of the opens of the device windows.
 ///
 /// An open can end after its device window closes, or after the exit. No device window
-/// takes the session of such an open. Thus the caller keeps a clone of this record, and
-/// closes each session that [`PendingOpens::take`] returns.
+/// takes the session of such an open. Thus the caller keeps a clone of this record. At
+/// exit, the caller closes each session that [`PendingOpens::sessions`] returns. The caller
+/// uses [`Session::same_as`] to find a session that it closes already.
 #[derive(Clone, Default)]
 pub struct PendingOpens(pub(crate) Arc<controller::OpenRegistry>);
 
@@ -154,10 +155,10 @@ impl PendingOpens {
         self.0.wait().await;
     }
 
-    /// Remove and return each session that no device window took, in the sequence of the
-    /// opens.
-    pub fn take(&self) -> Vec<Session> {
-        self.0.take()
+    /// Return each session that an open made, in the sequence of the opens. The record
+    /// removes no session, so a session of a device window is also in the list.
+    pub fn sessions(&self) -> Vec<Session> {
+        self.0.sessions()
     }
 }
 
