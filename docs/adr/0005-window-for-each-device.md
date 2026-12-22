@@ -114,9 +114,9 @@ Then `RvApp` closes that session at once with the stop rules of section 3.9.
   an open made. At exit and after a signal, `open` waits for each open in progress, for a
   maximum of 120 seconds. Then it closes each session of the record that it did not close.
   A second signal stops the wait.
-- After a signal, `open` closes each known session at once, and then waits for the opens.
-  Only one path closes the sessions: the path that starts the close first. If the signal
-  path starts first, the main thread waits for it.
+- At exit and after a signal, `open` closes each known session at once. It waits for the
+  opens at the same time. Only one path closes the sessions: the path that starts the
+  close first. If the signal path starts first, the main thread waits for it.
 
 ### The local API
 

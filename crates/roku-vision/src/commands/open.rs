@@ -263,23 +263,12 @@ pub(crate) fn run(global: GlobalArgs, args: OpenArgs, output: &Output) -> Result
 
     // An open that did not end before the exit gives a session that no window took.
     let mut sessions = outcome.sessions;
-    add_new_sessions(
-        &mut sessions,
-        runtime.block_on(wait_for_opens(&opens, output.is_json())),
-    );
-
-    if !output.is_json() {
-        for session in &sessions {
-            if let Some(run_id) = close_may_stop_run(&session.status()) {
-                let _ = writeln!(io::stderr(), "Stopping run {run_id} ...");
-            }
-        }
-    }
+    add_new_sessions(&mut sessions, opens.sessions());
     let first_index = outcome
         .session
         .as_ref()
         .and_then(|first| sessions.iter().position(|session| session.same_as(first)));
-    let results = runtime.block_on(close_all(sessions));
+    let results = runtime.block_on(close_sessions(sessions, &opens, output.is_json()));
     // Stop each local API host before a close error ends `open`.
     runtime.block_on(hosts.finish(HOST_FINISH_LIMIT));
     let (close, closes, failures) = split_closes(results, first_index);
@@ -376,27 +365,20 @@ fn spawn_signal_task(
             // The window closed, and the main thread closes each session.
             return;
         }
-        let opens = signal_sessions.opens;
         let mut sessions = std::mem::take(
             &mut *signal_sessions
                 .slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        add_new_sessions(&mut sessions, opens.sessions());
+        add_new_sessions(&mut sessions, signal_sessions.opens.sessions());
         if !sessions.is_empty() {
             let _ = writeln!(
                 io::stderr(),
                 "the window did not close after the signal; the program closes each session"
             );
         }
-        // Close each known session at once, while the opens in progress end.
-        let (mut results, opened) =
-            tokio::join!(close_all(sessions.clone()), wait_for_opens(&opens, json));
-        let mut late = sessions;
-        let known = late.len();
-        add_new_sessions(&mut late, opened);
-        results.extend(close_all(late.split_off(known)).await);
+        let results = close_sessions(sessions, &signal_sessions.opens, json).await;
         let first_index = (!results.is_empty()).then_some(0);
         let (close, closes, _) = split_closes(results, first_index);
         hosts.finish(HOST_FINISH_LIMIT).await;
@@ -433,6 +415,39 @@ impl ExitOwner {
     /// Take the close at exit. Return `false` when the other path took it first.
     fn take(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// Close each session in `sessions` at once, and wait for the opens in `opens` at the same
+/// time. Then close each session of the opens that is not in `sessions`.
+///
+/// Return the close results in the sequence of `sessions`, then the late sessions.
+async fn close_sessions(
+    sessions: Vec<Session>,
+    opens: &PendingOpens,
+    json: bool,
+) -> Vec<(String, Result<CloseOutcome>)> {
+    write_stop_lines(&sessions, json);
+    let (mut results, opened) =
+        tokio::join!(close_all(sessions.clone()), wait_for_opens(opens, json));
+    let mut all = sessions;
+    let known = all.len();
+    add_new_sessions(&mut all, opened);
+    let late = all.split_off(known);
+    write_stop_lines(&late, json);
+    results.extend(close_all(late).await);
+    results
+}
+
+/// Write a line for each session in `sessions` whose close can stop a run.
+fn write_stop_lines(sessions: &[Session], json: bool) {
+    if json {
+        return;
+    }
+    for session in sessions {
+        if let Some(run_id) = close_may_stop_run(&session.status()) {
+            let _ = writeln!(io::stderr(), "Stopping run {run_id} ...");
+        }
     }
 }
 
