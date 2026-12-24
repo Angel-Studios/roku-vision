@@ -15,3 +15,4 @@ the decision of an accepted record.
 - [0004: Build the Windows tests on Linux](0004-windows-tests-cross-build.md) (`Accepted`)
 - [0005: One window for each device](0005-window-for-each-device.md) (`Proposed`)
 - [0006: The release tag gives the version](0006-release-tag.md) (`Accepted`)
+- [0007: The Linux packages](0007-linux-packages.md) (`Accepted`)

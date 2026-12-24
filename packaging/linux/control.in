@@ -1,0 +1,17 @@
+Package: roku-vision
+Version: @VERSION@
+Architecture: amd64
+Maintainer: The roku-vision authors
+Installed-Size: @INSTALLED_SIZE@
+Section: devel
+Priority: optional
+Homepage: https://github.com/Angel-Studios/roku-vision
+Depends: libc6 (>= @GLIBC@), ca-certificates, libgcc-s1, libasound2t64 | libasound2, libavcodec62 | libavcodec61 | libavcodec60, libegl1, libvulkan1, libfontconfig1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0
+Recommends: libgl1-mesa-dri, mesa-vulkan-drivers, gnome-keyring | kwallet6 | libkf5wallet-bin | keepassxc
+Description: window and remote control for the Roku Cloud Emulator
+ Roku Vision shows a Roku Cloud Emulator (RCE) device and controls it. It has
+ a window, shell commands, a local HTTP API, and an MCP server. Each user gives
+ their own personal access token for RCE.
+ .
+ Roku is a trademark of Roku, Inc. Roku, Inc. does not make, support, or
+ approve this program.

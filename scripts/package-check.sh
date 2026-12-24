@@ -293,11 +293,99 @@ then
 fi
 pass_step
 
-# Step 6: write the third-party license notices when cargo-about is installed.
-step "6: write third-party license notices"
+# Step 6: make the Linux packages with a stand-in notices file, then check them.
+step "6: check Linux package layouts"
+require_cmd python3
+require_release_binary "${cli_bin}"
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    if ! desktop-file-validate packaging/linux/roku-vision.desktop; then
+        fail "desktop-file-validate failed"
+    fi
+fi
+linux_args=(--binary "${cli_bin}" --out "${out_root}/linux" --notices "${notices_stub}")
+linux_deb="${out_root}/linux/roku-vision_${version}_amd64.deb"
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+    printf 'note: dpkg-deb is not installed; .deb check omitted\n'
+    linux_args+=(--no-deb)
+    linux_deb=""
+fi
+if ! scripts/package.sh linux "${linux_args[@]}"; then
+    fail "scripts/package.sh linux failed"
+fi
+if ! python3 - "${out_root}/linux/roku-vision-${version}-linux-x86_64.tar.gz" \
+    "${linux_deb}" "${version}" <<'EOF'
+import io
+import subprocess
+import sys
+import tarfile
+
+tar_path, deb_path, version = sys.argv[1:]
+docs = {
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "FONT-LICENSE-OFL-1.1.txt",
+    "README.md",
+    "THIRD-PARTY-LICENSES.html",
+}
+
+
+def check(tar, expected, program, label):
+    files = {}
+    for info in tar.getmembers():
+        name = info.name.removeprefix("./").rstrip("/")
+        if info.uid != 0 or info.gid != 0:
+            sys.exit(f"{label}: owner is not root: {name}")
+        if info.isdir():
+            if info.mode != 0o755:
+                sys.exit(f"{label}: folder mode is {info.mode:o}: {name}")
+        elif info.isfile():
+            files[name] = info.mode
+        else:
+            sys.exit(f"{label}: entry is not a file or a folder: {name}")
+    if set(files) != expected:
+        absent = sorted(expected - set(files))
+        extra = sorted(set(files) - expected)
+        sys.exit(f"{label}: file list mismatch: absent={absent}, extra={extra}")
+    for name, mode in files.items():
+        want = 0o755 if name == program else 0o644
+        if mode != want:
+            sys.exit(f"{label}: file mode is {mode:o}, expected {want:o}: {name}")
+
+
+prefix = f"roku-vision-{version}-linux-x86_64"
+names = docs | {"roku-vision", "roku-vision.desktop", "roku-vision.png"}
+with tarfile.open(tar_path, "r:gz") as tar:
+    check(tar, {f"{prefix}/{name}" for name in names}, f"{prefix}/roku-vision", ".tar.gz")
+
+if deb_path:
+    data = subprocess.run(
+        ["dpkg-deb", "--fsys-tarfile", deb_path], check=True, capture_output=True
+    ).stdout
+    expected = {f"usr/share/doc/roku-vision/{name}" for name in docs | {"copyright"}} | {
+        "usr/bin/roku-vision",
+        "usr/share/applications/roku-vision.desktop",
+        "usr/share/icons/hicolor/256x256/apps/roku-vision.png",
+        "usr/share/icons/hicolor/scalable/apps/roku-vision.svg",
+    }
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        check(tar, expected, "usr/bin/roku-vision", ".deb")
+    control = subprocess.run(
+        ["dpkg-deb", "--field", deb_path], check=True, capture_output=True, text=True
+    ).stdout
+    if f"Version: {version}\n" not in control or "@" in control:
+        sys.exit(f".deb: control file is not correct:\n{control}")
+EOF
+then
+    fail "Linux package check failed"
+fi
+pass_step
+
+# Step 7: write the third-party license notices when cargo-about is installed.
+step "7: write third-party license notices"
 if cargo about --version >/dev/null 2>&1; then
     macos_notices="${out_root}/THIRD-PARTY-LICENSES-macos.html"
     windows_notices="${out_root}/THIRD-PARTY-LICENSES-windows.html"
+    linux_notices="${out_root}/THIRD-PARTY-LICENSES-linux.html"
     if ! run_cargo about generate --locked \
         -c about.toml \
         -m crates/roku-vision/Cargo.toml \
@@ -314,7 +402,15 @@ if cargo about --version >/dev/null 2>&1; then
         packaging/about.hbs; then
         fail "cargo about generate failed for Windows"
     fi
-    for notice_file in "${macos_notices}" "${windows_notices}"; do
+    if ! run_cargo about generate --locked \
+        -c about.toml \
+        -m crates/roku-vision/Cargo.toml \
+        --target x86_64-unknown-linux-gnu \
+        -o "${linux_notices}" \
+        packaging/about.hbs; then
+        fail "cargo about generate failed for Linux"
+    fi
+    for notice_file in "${macos_notices}" "${windows_notices}" "${linux_notices}"; do
         if ! grep -Fq "epaint_default_fonts" "${notice_file}"; then
             fail "${notice_file} does not name epaint_default_fonts"
         fi
@@ -327,8 +423,8 @@ else
     skip "cargo-about is not installed"
 fi
 
-# Step 7: check the GitHub workflow files.
-step "7: check GitHub workflows"
+# Step 8: check the GitHub workflow files.
+step "8: check GitHub workflows"
 if command -v actionlint >/dev/null 2>&1; then
     if ! actionlint .github/workflows/ci.yml .github/workflows/release.yml \
             .github/workflows/tag-release.yml; then
@@ -387,7 +483,7 @@ jobs = data.get("jobs")
 if not isinstance(jobs, dict):
     sys.exit("release.yml has no jobs mapping")
 
-for job_name in ("version", "macos", "windows", "release"):
+for job_name in ("version", "macos", "windows", "linux", "release"):
     if job_name not in jobs:
         sys.exit(f"release.yml job is absent: {job_name}")
 
@@ -418,8 +514,8 @@ EOF
     pass_step
 fi
 
-# Step 8: build and run the Windows launcher in wine.
-step "8: run roku-vision-window in wine"
+# Step 9: build and run the Windows launcher in wine.
+step "9: run roku-vision-window in wine"
 wine_missing=""
 if ! command -v wine >/dev/null 2>&1; then
     wine_missing="${wine_missing} wine"

@@ -9,7 +9,7 @@ usage() {
     cat <<'EOF'
 Usage: scripts/package.sh <command> [options]
 
-Make the macOS and Windows release packages for Roku Vision.
+Make the macOS, Windows, and Linux release packages for Roku Vision.
 
 Commands:
   version
@@ -26,6 +26,10 @@ Commands:
 
   windows --cli <path> --launcher <path> --out <dir> [--notices <file>]
       Make <dir>/roku-vision-<version>-windows-x86_64.zip.
+
+  linux --binary <path> --out <dir> [--notices <file>] [--no-deb]
+      Make <dir>/roku-vision-<version>-linux-x86_64.tar.gz and
+      <dir>/roku-vision_<version>_amd64.deb.
 
 Options:
   -h, --help  Show this text.
@@ -445,6 +449,167 @@ cmd_windows() {
     printf '%s\n' "${zip_path}"
 }
 
+cmd_linux() {
+    local binary=""
+    local out_dir=""
+    local notices=""
+    local no_deb=0
+
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --binary)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                binary="$2"
+                shift 2
+                ;;
+            --out)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                out_dir="$2"
+                shift 2
+                ;;
+            --notices)
+                if [ "$#" -lt 2 ]; then
+                    usage_error "option $1 needs a value"
+                fi
+                notices="$2"
+                shift 2
+                ;;
+            --no-deb)
+                no_deb=1
+                shift
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                usage_error "unknown option for linux: $1"
+                ;;
+        esac
+    done
+
+    if [ -z "${binary}" ]; then
+        usage_error "linux needs --binary"
+    fi
+    if [ -z "${out_dir}" ]; then
+        usage_error "linux needs --out"
+    fi
+
+    require_file "binary" "${binary}"
+    binary="$(abs_existing_file "${binary}")"
+
+    if [ -n "${notices}" ]; then
+        require_file "notices file" "${notices}"
+        notices="$(abs_existing_file "${notices}")"
+    fi
+
+    local desktop="${repo_root}/packaging/linux/roku-vision.desktop"
+    local control_in="${repo_root}/packaging/linux/control.in"
+    local copyright="${repo_root}/packaging/linux/copyright"
+    local icon_png="${repo_root}/packaging/icon/roku-vision-256.png"
+    local icon_svg="${repo_root}/packaging/icon/roku-vision.svg"
+    local license_mit="${repo_root}/LICENSE-MIT"
+    local license_apache="${repo_root}/LICENSE-APACHE"
+    local font_license="${repo_root}/crates/rv-gui/assets/fonts/OFL.txt"
+    local readme="${repo_root}/README.md"
+
+    require_file "desktop file" "${desktop}"
+    require_file "control template" "${control_in}"
+    require_file "copyright file" "${copyright}"
+    require_file "icon file" "${icon_png}"
+    require_file "icon file" "${icon_svg}"
+    require_file "license file" "${license_mit}"
+    require_file "license file" "${license_apache}"
+    require_file "font license file" "${font_license}"
+    require_file "README file" "${readme}"
+
+    if [ "${no_deb}" -eq 0 ]; then
+        require_cmd dpkg-deb
+        require_cmd objdump
+    fi
+
+    local ver
+    ver="$(read_version)"
+
+    mkdir -p "${out_dir}"
+    out_dir="$(cd "${out_dir}" && pwd)"
+
+    local stage_name="roku-vision-${ver}-linux-x86_64"
+    local stage_dir="${out_dir}/${stage_name}"
+    local tar_path="${out_dir}/${stage_name}.tar.gz"
+
+    # The parent folders of `install -D` use the umask, and each user must read them.
+    umask 022
+
+    rm -rf "${stage_dir}"
+    install -d -m 755 "${stage_dir}"
+    install -m 755 "${binary}" "${stage_dir}/roku-vision"
+    install -m 644 "${desktop}" "${stage_dir}/roku-vision.desktop"
+    install -m 644 "${icon_png}" "${stage_dir}/roku-vision.png"
+    install -m 644 "${license_mit}" "${stage_dir}/LICENSE-MIT"
+    install -m 644 "${license_apache}" "${stage_dir}/LICENSE-APACHE"
+    install -m 644 "${font_license}" "${stage_dir}/FONT-LICENSE-OFL-1.1.txt"
+    install -m 644 "${readme}" "${stage_dir}/README.md"
+    if [ -n "${notices}" ]; then
+        install -m 644 "${notices}" "${stage_dir}/THIRD-PARTY-LICENSES.html"
+    fi
+
+    log "make ${tar_path}"
+    tar -C "${out_dir}" --owner=0 --group=0 --numeric-owner -czf "${tar_path}" "${stage_name}"
+    rm -rf "${stage_dir}"
+    printf '%s\n' "${tar_path}"
+
+    if [ "${no_deb}" -eq 1 ]; then
+        return 0
+    fi
+
+    local deb_dir="${out_dir}/deb-staging"
+    local deb_path="${out_dir}/roku-vision_${ver}_amd64.deb"
+    local doc_dir="${deb_dir}/usr/share/doc/roku-vision"
+    local icons_dir="${deb_dir}/usr/share/icons/hicolor"
+
+    rm -rf "${deb_dir}"
+    install -d -m 755 "${deb_dir}"
+    install -D -m 755 "${binary}" "${deb_dir}/usr/bin/roku-vision"
+    install -D -m 644 "${desktop}" "${deb_dir}/usr/share/applications/roku-vision.desktop"
+    install -D -m 644 "${icon_png}" "${icons_dir}/256x256/apps/roku-vision.png"
+    install -D -m 644 "${icon_svg}" "${icons_dir}/scalable/apps/roku-vision.svg"
+    install -D -m 644 "${copyright}" "${doc_dir}/copyright"
+    install -m 644 "${license_mit}" "${doc_dir}/LICENSE-MIT"
+    install -m 644 "${license_apache}" "${doc_dir}/LICENSE-APACHE"
+    install -m 644 "${font_license}" "${doc_dir}/FONT-LICENSE-OFL-1.1.txt"
+    install -m 644 "${readme}" "${doc_dir}/README.md"
+    if [ -n "${notices}" ]; then
+        install -m 644 "${notices}" "${doc_dir}/THIRD-PARTY-LICENSES.html"
+    fi
+
+    # The newest symbol version of glibc in the binary gives the minimum glibc.
+    local glibc
+    glibc="$(objdump -T "${binary}" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' \
+        | sed 's/^GLIBC_//' | sort -Vu | tail -n 1)"
+    if [ -z "${glibc}" ]; then
+        die "cannot read the glibc version of ${binary}"
+    fi
+
+    local size
+    size="$(du -sk "${deb_dir}/usr" | cut -f1)"
+
+    install -d -m 755 "${deb_dir}/DEBIAN"
+    sed -e "s/@VERSION@/${ver}/" -e "s/@GLIBC@/${glibc}/" -e "s/@INSTALLED_SIZE@/${size}/" \
+        "${control_in}" >"${deb_dir}/DEBIAN/control"
+    chmod 644 "${deb_dir}/DEBIAN/control"
+
+    log "make ${deb_path} (glibc ${glibc} or later)"
+    rm -f "${deb_path}"
+    dpkg-deb --root-owner-group -Zxz --build "${deb_dir}" "${deb_path}" >&2
+    rm -rf "${deb_dir}"
+    printf '%s\n' "${deb_path}"
+}
+
 if [ "$#" -eq 0 ]; then
     usage >&2
     exit 2
@@ -468,6 +633,9 @@ case "${command_name}" in
         ;;
     windows)
         cmd_windows "$@"
+        ;;
+    linux)
+        cmd_linux "$@"
         ;;
     -h|--help)
         usage
