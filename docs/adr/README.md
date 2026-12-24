@@ -14,3 +14,4 @@ the decision of an accepted record.
 - [0003: The package script and the window launcher crate](0003-package-script-and-launcher.md) (`Accepted`)
 - [0004: Build the Windows tests on Linux](0004-windows-tests-cross-build.md) (`Accepted`)
 - [0005: One window for each device](0005-window-for-each-device.md) (`Proposed`)
+- [0006: The release tag gives the version](0006-release-tag.md) (`Accepted`)

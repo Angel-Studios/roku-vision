@@ -1,0 +1,57 @@
+# Make a release tag for main and start the release build (docs/architecture.md section 6).
+# Start this workflow by hand from the Actions page or with "gh workflow run".
+name: Tag release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    name: Tag main
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+
+    steps:
+      - name: Refuse a branch that is not main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Start this workflow on main."
+          exit 1
+
+      # The tag push uses the credentials of this checkout.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Make the tag
+        id: tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tag="$(scripts/tag-release.sh)"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # GitHub starts no push workflow for a tag that GITHUB_TOKEN pushes.
+      # Thus this step starts the release build for the tag.
+      - name: Start the release build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh workflow run release.yml --ref "$RELEASE_TAG"
+          echo "Started the release build of ${RELEASE_TAG}." >> "$GITHUB_STEP_SUMMARY"

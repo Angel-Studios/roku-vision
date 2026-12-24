@@ -399,9 +399,25 @@ rule of section 4.
 | Windows | `roku-vision.exe` and the window launcher, in a `.zip` | No signature at first (D8) |
 | Linux | The binary only, for development | Not a supported system |
 
-A version tag starts the release job. The job builds the two packages and adds them to a
-GitHub release. [ADR 0003](adr/0003-package-script-and-launcher.md) records the
-package script and the window launcher.
+To make a release, start the workflow `Tag release` on `main`:
+
+```sh
+gh workflow run tag-release.yml --ref main
+```
+
+1. The workflow runs `scripts/tag-release.sh`. The script makes the tag
+   `v<year>.<week>.<patch>` for the newest commit of `main`, for example `v26.52.0`.
+2. The workflow starts `release.yml` for that tag.
+3. `release.yml` builds the two packages with the version of the tag.
+4. `release.yml` publishes a GitHub release with the packages and `SHA256SUMS.txt`.
+
+If a release build fails, start the failed jobs again. If `main` did not change, you can
+also start `Tag release` again, because it uses the tag of the commit again.
+`scripts/tag-release.sh --dry-run` prints the next tag and changes nothing.
+
+The version in `Cargo.toml` applies to development builds only.
+[ADR 0003](adr/0003-package-script-and-launcher.md) records the package script and the
+window launcher. [ADR 0006](adr/0006-release-tag.md) records the release tag.
 
 ## 7. Risks
 
@@ -451,6 +467,12 @@ The owner made these decisions on 2026-12-18:
 - The Keychain check of risk R10 is not necessary, because the app works on the Mac.
 - The Microsoft license terms of the CRT and Windows SDK packages, which `cargo-xwin`
   downloads for the Windows test build of [ADR 0004](adr/0004-windows-tests-cross-build.md).
+
+The owner made these decisions on 2026-12-24 ([ADR 0006](adr/0006-release-tag.md)):
+
+- A release has a date version, for example `26.52.0`. The version 0.1.0 stays the
+  development version in `Cargo.toml`.
+- The release build publishes the GitHub release immediately, with no draft.
 
 ## 9. Later items
 

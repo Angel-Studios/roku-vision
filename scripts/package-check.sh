@@ -101,7 +101,8 @@ launcher_bin="${repo_root}/target/release/roku-vision-window"
 # Step 1: shellcheck of the packaging scripts.
 step "1: shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
-    if ! shellcheck scripts/package.sh scripts/make-icons.sh scripts/package-check.sh; then
+    if ! shellcheck scripts/package.sh scripts/make-icons.sh scripts/package-check.sh \
+        scripts/tag-release.sh; then
         fail "shellcheck failed"
     fi
     pass_step
@@ -329,7 +330,8 @@ fi
 # Step 7: check the GitHub workflow files.
 step "7: check GitHub workflows"
 if command -v actionlint >/dev/null 2>&1; then
-    if ! actionlint .github/workflows/ci.yml .github/workflows/release.yml; then
+    if ! actionlint .github/workflows/ci.yml .github/workflows/release.yml \
+            .github/workflows/tag-release.yml; then
         fail "actionlint failed"
     fi
     pass_step
@@ -339,13 +341,15 @@ elif command -v docker >/dev/null 2>&1 \
         -v "${repo_root}:/repo:ro" \
         --workdir /repo \
         rhysd/actionlint:1.7.12 \
-        -no-color .github/workflows/ci.yml .github/workflows/release.yml; then
+        -no-color .github/workflows/ci.yml .github/workflows/release.yml \
+            .github/workflows/tag-release.yml; then
         fail "actionlint in docker failed"
     fi
     pass_step
 else
     if command -v yamllint >/dev/null 2>&1; then
-        if ! yamllint -d relaxed .github/workflows/ci.yml .github/workflows/release.yml; then
+        if ! yamllint -d relaxed .github/workflows/ci.yml .github/workflows/release.yml \
+            .github/workflows/tag-release.yml; then
             fail "yamllint failed"
         fi
     fi

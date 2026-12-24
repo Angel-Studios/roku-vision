@@ -15,8 +15,11 @@ Commands:
   version
       Print the workspace version from the root Cargo.toml.
 
-  check-tag <tag>
-      Exit 0 when <tag> is v<version>. Else print an error and exit 1.
+  tag-version <tag>
+      Print the version of the release tag <tag>, which is v<number>.<number>.<number>.
+
+  set-version <version>
+      Write <version> to the root Cargo.toml and to the workspace crates in Cargo.lock.
 
   macos --binary <path> --out <dir> [--notices <file>] [--no-dmg] [--no-sign]
       Make <dir>/Roku Vision.app and <dir>/roku-vision-<version>-macos-universal.dmg.
@@ -104,18 +107,54 @@ cmd_version() {
     read_version
 }
 
-cmd_check_tag() {
+require_version() {
+    local number='(0|[1-9][0-9]*)'
+    if ! [[ "$1" =~ ^${number}\.${number}\.${number}$ ]]; then
+        die "not a version of the form <number>.<number>.<number>: $1"
+    fi
+}
+
+cmd_tag_version() {
     if [ "$#" -ne 1 ]; then
-        usage_error "check-tag needs one tag argument"
+        usage_error "tag-version needs one tag argument"
     fi
 
     local tag="$1"
-    local ver
-    ver="$(read_version)"
-
-    if [ "${tag}" != "v${ver}" ]; then
-        die "the tag ${tag} does not agree with the version ${ver}"
+    if [ "${tag}" = "${tag#v}" ]; then
+        die "the tag ${tag} does not start with v"
     fi
+    require_version "${tag#v}"
+    printf '%s\n' "${tag#v}"
+}
+
+cmd_set_version() {
+    if [ "$#" -ne 1 ]; then
+        usage_error "set-version needs one version argument"
+    fi
+
+    local new_ver="$1"
+    require_version "${new_ver}"
+    require_cmd cargo
+
+    # Stop here if the version line is absent.
+    local old_ver
+    old_ver="$(read_version)"
+
+    local cargo_toml="${repo_root}/Cargo.toml"
+    local temp_toml="${cargo_toml}.new"
+    awk -v ver="${new_ver}" '
+        /^\[/ { in_table = ($0 ~ /^\[workspace\.package\]/) }
+        in_table && !changed && /^[[:space:]]*version[[:space:]]*=/ {
+            sub(/"[^"]+"/, "\"" ver "\"")
+            changed = 1
+        }
+        { print }
+    ' "${cargo_toml}" >"${temp_toml}"
+    mv "${temp_toml}" "${cargo_toml}"
+
+    # This command changes only the workspace crates in Cargo.lock.
+    (cd "${repo_root}" && cargo update --workspace --quiet) >&2
+    log "changed the version from ${old_ver} to ${new_ver}"
 }
 
 cmd_macos() {
@@ -418,8 +457,11 @@ case "${command_name}" in
     version)
         cmd_version "$@"
         ;;
-    check-tag)
-        cmd_check_tag "$@"
+    tag-version)
+        cmd_tag_version "$@"
+        ;;
+    set-version)
+        cmd_set_version "$@"
         ;;
     macos)
         cmd_macos "$@"
