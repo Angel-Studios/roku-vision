@@ -17,7 +17,7 @@ targets = [
 yanked = "deny"
 # The Linux key store of `keyring` 4 uses `zbus` 5. These three crates moved into
 # `zbus` 6, so the advisories mark them as unmaintained. They are not security
-# advisories. Linux is a development system only. Remove these entries when
+# advisories. Only the Linux program uses them. Remove these entries when
 # `zbus-secret-service-keyring-store` uses `zbus` 6.
 ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained, in zbus 5 of the Linux key store" },

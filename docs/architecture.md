@@ -1,8 +1,8 @@
 # Roku Vision: architecture
 
-Roku Vision is a Rust desktop program for macOS and Windows. It shows a Roku Cloud
-Emulator device and controls it. In this file, RCE means Roku Cloud Emulator. The program
-also builds and runs on Linux, for development.
+Roku Vision is a Rust desktop program for macOS, Windows, and Linux. It shows a Roku Cloud
+Emulator device and controls it. In this file, RCE means Roku Cloud Emulator. The
+Linux packages have best-effort support ([ADR 0007](adr/0007-linux-packages.md)).
 
 This file gives the facts, the decisions, and the rules of the first version (0.1.0). The
 ADRs in `docs/adr/` record the decisions that came later. `docs/live-checks.md` tells how
@@ -237,7 +237,7 @@ none from a server. The vendor of the system holds the patent license.
 - Each backend asks for low delay and for no frame reorder. The stream has no B-frames.
 - The macOS and Windows decoders use the GPU when it is available. They also work with
   no window.
-- The Linux backend is for development only. It supports the `libavcodec` versions 60 to
+- The Linux backend uses the FFmpeg library of the system. It supports the `libavcodec` versions 60 to
   62 and uses only functions and fields that are the same in these versions.
 - With no decoder, the session has no video and no still. Keys and each control command
   still work. `doctor` reports the decoder and its version.
@@ -397,7 +397,7 @@ rule of section 4.
 |---|---|---|
 | macOS | `Roku Vision.app` for Apple silicon and Intel, in a `.dmg` or a `.zip` | No signature at first (D8). The README gives the approval step of macOS |
 | Windows | `roku-vision.exe` and the window launcher, in a `.zip` | No signature at first (D8) |
-| Linux | The binary only, for development | Not a supported system |
+| Linux | `roku-vision` for x86_64, in a `.tar.gz` and a `.deb` | Best-effort support. The packages contain no FFmpeg ([ADR 0007](adr/0007-linux-packages.md)) |
 
 To make a release, start the workflow `Tag release` on `main`:
 
@@ -408,7 +408,7 @@ gh workflow run tag-release.yml --ref main
 1. The workflow runs `scripts/tag-release.sh`. The script makes the tag
    `v<year>.<week>.<patch>` for the newest commit of `main`, for example `v26.52.0`.
 2. The workflow starts `release.yml` for that tag.
-3. `release.yml` builds the two packages with the version of the tag.
+3. `release.yml` builds the packages with the version of the tag.
 4. `release.yml` publishes a GitHub release with the packages and `SHA256SUMS.txt`.
 
 If a release build fails, start the failed jobs again. If `main` did not change, you can
@@ -473,6 +473,7 @@ The owner made these decisions on 2026-12-24 ([ADR 0006](adr/0006-release-tag.md
 - A release has a date version, for example `26.52.0`. The version 0.1.0 stays the
   development version in `Cargo.toml`.
 - The release build publishes the GitHub release immediately, with no draft.
+- Each release has a `.tar.gz` and a `.deb` for Linux ([ADR 0007](adr/0007-linux-packages.md)).
 
 ## 9. Later items
 

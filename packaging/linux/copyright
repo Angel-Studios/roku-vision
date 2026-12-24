@@ -1,0 +1,17 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: roku-vision
+Source: https://github.com/Angel-Studios/roku-vision
+Comment:
+ This folder holds the full license texts: LICENSE-MIT, LICENSE-APACHE, and
+ FONT-LICENSE-OFL-1.1.txt. THIRD-PARTY-LICENSES.html holds the licenses of the
+ libraries in the program.
+
+Files: *
+Copyright: 2026 The roku-vision authors
+License: Expat or Apache-2.0
+
+License: Expat
+ See LICENSE-MIT in this folder.
+
+License: Apache-2.0
+ See LICENSE-APACHE in this folder.

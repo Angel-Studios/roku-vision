@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Roku Vision
+Comment=Show and control a Roku Cloud Emulator device
+Exec=roku-vision open
+Icon=roku-vision
+Terminal=false
+Categories=Development;
+StartupWMClass=roku-vision

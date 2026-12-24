@@ -1,7 +1,7 @@
 # Roku Vision
 
-Roku Vision is a Rust desktop program for macOS and Windows. It shows a Roku Cloud
-Emulator (RCE) device and controls it. The program also builds on Linux for development.
+Roku Vision is a Rust desktop program for macOS, Windows, and Linux. It shows a Roku Cloud
+Emulator (RCE) device and controls it. The Linux packages have best-effort support.
 Each user gives their own personal access token for RCE.
 
 The program has four surfaces:
@@ -130,11 +130,83 @@ To use the shell command from any folder:
 The launcher `roku-vision-window.exe` writes the output of the program to
 `%TEMP%\roku-vision-window.log`. Read this file when the window does not open.
 
-## Linux
+## Install on Linux
 
-Linux is a development system, not a supported system. Build the program from source. See
-[Build and test](#build-and-test) for the steps. The video needs the FFmpeg libraries
-(`libavcodec` version 60 to 62).
+The Linux packages have best-effort support: the automatic tests run on Linux, but no
+person examines each release on it. Two packages are on the GitHub release page:
+
+| Package | Use it for |
+|---|---|
+| `roku-vision_<version>_amd64.deb` | Ubuntu 24.04 or later, and Debian 13 or later |
+| `roku-vision-<version>-linux-x86_64.tar.gz` | Other distributions |
+
+### Requirements
+
+| Requirement | Why |
+|---|---|
+| An x86_64 (Intel or AMD) processor | No package for Arm exists |
+| `glibc` 2.39 or later | The program does not start with an older version |
+| FFmpeg 6, 7, or 8 (`libavcodec.so.60`, `.61`, or `.62`) with an H.264 decoder | The device video and the stills |
+| ALSA (`libasound.so.2`) | The program does not start without it |
+| A Wayland or X11 desktop, with a Vulkan or OpenGL driver | The window |
+| A key store with the Secret Service interface, for example GNOME Keyring or KWallet | `roku-vision auth login` stores the token in it |
+
+Ubuntu 22.04 and Debian 12 are too old for the packages.
+
+The shell commands need no desktop. Without a key store, give the token with `RCE_TOKEN`
+or `--token-file <path>`.
+
+### Install the `.deb` package
+
+`apt` also installs the necessary libraries.
+
+1. Download `roku-vision_<version>_amd64.deb` from the GitHub release page.
+2. Open a terminal in the download folder.
+3. Install the package. Keep the `./` before the file name:
+
+   ```sh
+   sudo apt install ./roku-vision_<version>_amd64.deb
+   ```
+
+4. Run `roku-vision doctor` to check the video decoder.
+5. Start **Roku Vision** from the application menu, or run `roku-vision open`.
+
+To install a new version, do the same steps with the new file. To remove the program, run
+`sudo apt remove roku-vision`.
+
+### Install the `.tar.gz` package
+
+1. Install the libraries of the table above with the package manager of your
+   distribution.
+2. Download `roku-vision-<version>-linux-x86_64.tar.gz` from the GitHub release page.
+3. Extract the file, and open the new folder:
+
+   ```sh
+   tar -xzf roku-vision-<version>-linux-x86_64.tar.gz
+   cd roku-vision-<version>-linux-x86_64
+   ```
+
+4. Run `./roku-vision doctor` to check the video decoder.
+5. Run `./roku-vision open` to start the window.
+
+The program can run from any folder. To add the command and the menu entry for all users,
+run these commands in the extracted folder:
+
+```sh
+sudo install -D -m 755 roku-vision /usr/local/bin/roku-vision
+sudo install -D -m 644 roku-vision.desktop /usr/local/share/applications/roku-vision.desktop
+sudo install -D -m 644 roku-vision.png /usr/local/share/icons/hicolor/256x256/apps/roku-vision.png
+```
+
+### If the program does not work on Linux
+
+| Symptom | Correction |
+|---|---|
+| `GLIBC_2.39' not found` | The distribution is too old. Use a newer one, or [build from source](#build-and-test) |
+| `libasound.so.2: cannot open shared object file` | Install the ALSA library |
+| `doctor` reports no video decoder | Install FFmpeg 6, 7, or 8 with H.264 |
+| `the key store of the operating system failed` | Start a key store, or use `RCE_TOKEN` or `--token-file` |
+| The window does not open | Install the Vulkan or OpenGL driver of your graphics card |
 
 ## Token
 
@@ -142,13 +214,13 @@ Each user gives their own personal access token. The program has no built-in tok
 
 1. Make a personal access token in the **Tokens** tab of the RCE web UI.
 2. Store the token in one of two ways:
-   - Start the window (`Roku Vision.app`, `roku-vision-window.exe`, or `roku-vision`).
+   - Start the window (`Roku Vision.app`, `roku-vision-window.exe`, or `roku-vision open`).
      Then paste the token in the token screen.
    - Run `roku-vision auth login` in a shell. It reads the token with no echo.
 3. Run `roku-vision auth status` to check the user, the organisation, and the expiry date.
 
-The key store of the system keeps the token (macOS Keychain or Windows Credential
-Manager). For one command, `RCE_TOKEN` or `--token-file <path>` gives the token. Both
+The key store of the system keeps the token (macOS Keychain, Windows Credential Manager,
+or the Secret Service on Linux). For one command, `RCE_TOKEN` or `--token-file <path>` gives the token. Both
 sources come before the key store. No option accepts the token text as an argument.
 
 The program warns 14 days before the token expires. Run `roku-vision auth logout` to
