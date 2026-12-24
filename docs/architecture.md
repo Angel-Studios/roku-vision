@@ -468,6 +468,12 @@ The owner made these decisions on 2026-12-18:
 - The Microsoft license terms of the CRT and Windows SDK packages, which `cargo-xwin`
   downloads for the Windows test build of [ADR 0004](adr/0004-windows-tests-cross-build.md).
 
+The owner made these decisions on 2026-12-24 ([ADR 0006](adr/0006-release-tag.md)):
+
+- A release has a date version, for example `26.52.0`. The version 0.1.0 stays the
+  development version in `Cargo.toml`.
+- The release build publishes the GitHub release immediately, with no draft.
+
 ## 9. Later items
 
 1. Local proxies for other Roku tools: ECP, the installer, and the console ports. Then
