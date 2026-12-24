@@ -399,9 +399,25 @@ rule of section 4.
 | Windows | `roku-vision.exe` and the window launcher, in a `.zip` | No signature at first (D8) |
 | Linux | The binary only, for development | Not a supported system |
 
-A version tag starts the release job. The job builds the two packages and adds them to a
-GitHub release. [ADR 0003](adr/0003-package-script-and-launcher.md) records the
-package script and the window launcher.
+To make a release, start the workflow `Tag release` on `main`:
+
+```sh
+gh workflow run tag-release.yml --ref main
+```
+
+1. The workflow runs `scripts/tag-release.sh`. The script makes the tag
+   `v<year>.<week>.<patch>` for the newest commit of `main`, for example `v26.52.0`.
+2. The workflow starts `release.yml` for that tag.
+3. `release.yml` builds the two packages with the version of the tag.
+4. `release.yml` publishes a GitHub release with the packages and `SHA256SUMS.txt`.
+
+If a release build fails, start the failed jobs again. If `main` did not change, you can
+also start `Tag release` again, because it uses the tag of the commit again.
+`scripts/tag-release.sh --dry-run` prints the next tag and changes nothing.
+
+The version in `Cargo.toml` applies to development builds only.
+[ADR 0003](adr/0003-package-script-and-launcher.md) records the package script and the
+window launcher. [ADR 0006](adr/0006-release-tag.md) records the release tag.
 
 ## 7. Risks
 
