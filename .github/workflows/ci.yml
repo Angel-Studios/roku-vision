@@ -46,7 +46,6 @@ jobs:
       # minutes, so it runs in the background while the next steps and the build start.
       - name: Start to free disk space on Linux
         run: |
-          df -h /
           sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 </dev/null &
 
