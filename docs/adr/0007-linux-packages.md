@@ -16,8 +16,8 @@ packages in each release: a `.tar.gz` and a `.deb`.
    `glibc` version. It is also the oldest Ubuntu release with `libavcodec` 60.
 3. The packages contain no FFmpeg. The program loads the library of the system
    (decision D3), and the `.deb` depends on `libavcodec` 60, 61, or 62.
-4. The `.deb` also names the libraries that the window loads at run time, because the
-   program file does not name them. It reads the minimum `glibc` from the program file.
+4. The `.deb` also names the CA certificates and the libraries that the window loads at
+   run time, because the program file does not name them. It reads the minimum `glibc` from the program file.
 5. The release job installs the `.deb` and runs `roku-vision doctor`. A package with no
    usable decoder stops the release.
 6. The support is best effort. No person examines each release on Linux.

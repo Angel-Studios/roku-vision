@@ -148,13 +148,14 @@ person examines each release on it. Two packages are on the GitHub release page:
 | `glibc` 2.39 or later | The program does not start with an older version |
 | FFmpeg 6, 7, or 8 (`libavcodec.so.60`, `.61`, or `.62`) with an H.264 decoder | The device video and the stills |
 | ALSA (`libasound.so.2`) | The program does not start without it |
+| The CA certificates of the system (package `ca-certificates`) | The secure connection to RCE |
 | A Wayland or X11 desktop, with a Vulkan or OpenGL driver | The window |
 | A key store with the Secret Service interface, for example GNOME Keyring or KWallet | `roku-vision auth login` stores the token in it |
 
 Ubuntu 22.04 and Debian 12 are too old for the packages.
 
 The shell commands need no desktop. Without a key store, give the token with `RCE_TOKEN`
-or `--token-file <path>`.
+or `--token-file <path>`. The window also needs one of these to open.
 
 ### Install the `.deb` package
 
@@ -206,6 +207,7 @@ sudo install -D -m 644 roku-vision.png /usr/local/share/icons/hicolor/256x256/ap
 | `libasound.so.2: cannot open shared object file` | Install the ALSA library |
 | `doctor` reports no video decoder | Install FFmpeg 6, 7, or 8 with H.264 |
 | `the key store of the operating system failed` | Start a key store, or use `RCE_TOKEN` or `--token-file` |
+| `Failed to configure the TLS verifier` | Install the package `ca-certificates` |
 | The window does not open | Install the Vulkan or OpenGL driver of your graphics card |
 
 ## Token
