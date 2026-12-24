@@ -41,13 +41,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # The hosted Linux runner has about 14 GB of free disk. Remove large tools that the
-      # gates do not use, so the test binaries have space.
-      - name: Free disk space on Linux
+      # The hosted Linux runner has about 14 GB of free disk, and the gates use about 16 GB.
+      # Remove large tools that the gates do not use. The removal takes more than two
+      # minutes, so it runs in the background while the next steps and the build start.
+      - name: Start to free disk space on Linux
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
+          sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 </dev/null &
 
       # The Linux decode tests need libavcodec version 60 to 62 (docs/architecture.md section 5),
       # and they fail with no library. `cpal` links ALSA on Linux.
